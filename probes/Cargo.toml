@@ -26,3 +26,4 @@ rayon = "1.12.0"
 wgpu = "30.0.2"
 mikktspace-sys = "0.1.1"
 peltit-xatlas = { path = "../crates/peltit-xatlas" }
+peltit-mesh = { path = "../crates/peltit-mesh" }
