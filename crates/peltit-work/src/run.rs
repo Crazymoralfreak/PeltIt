@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
+use peltit_ai::{Ai, catalog};
 use peltit_bake::{Baker, Input, Paint, Reach, Settings as Bake};
 use peltit_mesh::{Format, Frame, Keep, Scene, simplify};
 use peltit_project::{Export, Levels, Measure, Node, Op, Project, Slot, Source, Textures, Worn};
@@ -19,6 +20,7 @@ use peltit_uv::Layout;
 
 use crate::bake::{self, Set};
 use crate::dress::{bare, has_place};
+use crate::enlarge::{Clean, enlarge};
 use crate::files::{self, Content, asset_name, file_name, is_network, own_file, slot_from_name};
 use crate::ship::{Goods, Mark, Marks, Shipment};
 use crate::source::{mend, read_all};
@@ -91,6 +93,8 @@ pub enum Fault {
     Exists(String),
     /// It would write over a file it reads.
     Own(String),
+    /// This part must be downloaded first.
+    Missing(&'static str),
     Other(String),
 }
 
@@ -112,6 +116,7 @@ impl std::fmt::Display for Fault {
             Fault::Network(file) => write!(f, "{file} is on another computer"),
             Fault::Exists(file) => write!(f, "{file} exists already"),
             Fault::Own(file) => write!(f, "{file} is read by the graph itself"),
+            Fault::Missing(id) => write!(f, "{}", peltit_ai::Fault::Missing(id)),
             Fault::Other(reason) => write!(f, "{reason}"),
         }
     }
@@ -130,6 +135,8 @@ pub enum Fact {
     Answer(f64, bool),
     Files(usize),
     Materials(usize),
+    /// The side of the textures.
+    Side(u32),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -180,6 +187,8 @@ struct Maps {
     set: Arc<Set>,
     input: Input,
     how: Bake,
+    /// They are not what a bake would give.
+    enlarged: bool,
 }
 
 /// What flows between nodes.
@@ -214,6 +223,7 @@ pub struct Look {
 #[derive(Default)]
 pub struct Runner {
     baker: Arc<Mutex<Baker>>,
+    ai: Option<Arc<Ai>>,
     kept: HashMap<u64, Keeping>,
     clock: u64,
     marks: Marks,
@@ -417,10 +427,11 @@ fn other(e: impl std::fmt::Display) -> Fault {
 }
 
 impl Runner {
-    /// Shares the baker with others, so its trees are built once.
-    pub fn new(baker: Arc<Mutex<Baker>>) -> Self {
+    pub fn new(ai: Arc<Ai>) -> Self {
+        let baker = Baker::new(Arc::new(Clean(Arc::clone(&ai))));
         Self {
-            baker,
+            baker: Arc::new(Mutex::new(baker)),
+            ai: Some(ai),
             ..Self::default()
         }
     }
@@ -429,6 +440,12 @@ impl Runner {
     pub fn forget(&mut self) {
         self.kept.clear();
         self.last.clear();
+    }
+
+    /// What the bake of a node has found for the last asset.
+    pub fn report(&self, id: u32) -> Option<&peltit_bake::Report> {
+        let maps = self.last.get(&id)?.maps.as_ref()?;
+        maps.set.baked(0).map(|b| &b.report)
     }
 
     /// What a node made for the last asset.
@@ -750,11 +767,13 @@ impl Runner {
         }
         value.key = key;
         let bytes = match &node.op {
-            Op::Bake { .. } | Op::Retry { .. } => value.maps.as_ref().map_or(0, |m| {
-                let levels = m.set.levels.iter().filter_map(|l| l.baked.as_ref());
-                let images = levels.flat_map(|b| &b.tiles).flat_map(|t| &t.maps);
-                images.map(|(_, i)| i.data.len() * 2).sum()
-            }),
+            Op::Bake { .. } | Op::Retry { .. } | Op::Enlarge { .. } => {
+                value.maps.as_ref().map_or(0, |m| {
+                    let levels = m.set.levels.iter().filter_map(|l| l.baked.as_ref());
+                    let images = levels.flat_map(|b| &b.tiles).flat_map(|t| &t.maps);
+                    images.map(|(_, i)| i.data.len() * 2).sum()
+                })
+            }
             Op::Material { .. } | Op::Levels { .. } | Op::Check { .. } | Op::Join => 0,
             _ => weight(&value.mesh.scene),
         };
@@ -892,11 +911,31 @@ impl Runner {
                         set,
                         input: old.input.clone(),
                         how,
+                        enlarged: false,
                     }));
                     tries += 1;
                 }
                 let fact = value.maps.as_ref().map(|m| Fact::Good(good(&m.set), tries));
                 Ok((value, fact))
+            }
+            Op::Enlarge { times, fine } => {
+                let old = from.maps.as_ref().ok_or(Fault::Open)?;
+                let quality = if *fine { catalog::FINE } else { catalog::FAST };
+                let ai = self.ai.as_ref().ok_or(Fault::Missing(quality))?;
+                let set = enlarge(ai, &old.set, *times, *fine, run.options.cpu, progress);
+                let set = set.map_err(|e| match e {
+                    peltit_ai::Fault::Missing(id) => Fault::Missing(id),
+                    e => other(e),
+                })?;
+                let side = set.baked(0).map_or(0, |b| b.settings.size);
+                let mut value = from.clone();
+                value.maps = Some(Arc::new(Maps {
+                    set: Arc::new(set),
+                    input: old.input.clone(),
+                    how: old.how.clone(),
+                    enlarged: true,
+                }));
+                Ok((value, Some(Fact::Side(side))))
             }
             Op::Material { layers, textures } => {
                 let mut value = from.clone();
@@ -937,7 +976,16 @@ impl Runner {
         // It keeps only what is whole, even after a panic.
         let mut baker = self.baker.lock().unwrap_or_else(PoisonError::into_inner);
         let set = bake::make(input, how, levels, last, &mut baker, progress);
-        set.map(Arc::new).map_err(other)
+        let set = set.map_err(|e| match e {
+            peltit_bake::Error::NoCleaner => Fault::Missing(catalog::OIDN),
+            e => other(e),
+        })?;
+        // Nobody may be there to see that the noise has stayed.
+        let mut all = set.levels.iter().filter_map(|l| l.baked.as_ref());
+        match all.find_map(|b| b.report.noisy.clone()) {
+            Some(reason) => Err(Fault::Other(reason)),
+            None => Ok(Arc::new(set)),
+        }
     }
 
     fn bake(
@@ -994,13 +1042,18 @@ impl Runner {
         // Maps of the same models by other settings may still be good.
         let last = self.kept.values().filter_map(|k| k.value.maps.as_ref());
         let last = last
-            .filter(|m| m.input.same(&input))
+            .filter(|m| !m.enlarged && m.input.same(&input))
             .max_by_key(|m| m.set.stamp);
         let last = last.map(|m| Arc::clone(&m.set));
         let set = self.maps(&input, &how, levels, last.as_deref(), progress)?;
         let fact = Fact::Good(good(&set), 1);
         let mut value = from.clone();
-        value.maps = Some(Arc::new(Maps { set, input, how }));
+        value.maps = Some(Arc::new(Maps {
+            set,
+            input,
+            how,
+            enlarged: false,
+        }));
         Ok((value, Some(fact)))
     }
 

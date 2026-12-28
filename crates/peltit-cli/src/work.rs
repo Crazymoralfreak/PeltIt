@@ -4,19 +4,18 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError, mpsc};
-use std::time::Instant;
 
 use peltit_bake::Map;
-use peltit_engines::Preset;
-use peltit_material::Builtin;
-use peltit_mesh::Format;
-use peltit_project::{Area, Export, Op, Project, RECIPE, Recipe, Slot, Source, Textures, Worn};
+use peltit_project::{Export, Op, Project, RECIPE, Recipe, Slot, Source, Textures};
 use peltit_settings::Paths;
 use peltit_work::files::file_name;
-use peltit_work::run::{Event, Fact, Fault, Options, Outcome, Runner, State, Task, tasks_of};
+use peltit_work::plan::{self, Shelves};
+use peltit_work::run::{Fault, Options, Outcome, Runner, Task, tasks_of};
+use peltit_work::tell::{self, Told};
 use peltit_work::watch::{QUIET, Watch};
 use serde_json::{Value, json};
 
+use crate::models::ai;
 use crate::pictures::{clear, report};
 use crate::{
     BakeArgs, Common, ExportArgs, MapName, MeshName, Result, RunArgs, Screen, UnwrapArgs, UvArgs,
@@ -39,52 +38,6 @@ impl MapName {
     }
 }
 
-/// Only letters and digits, so `unreal5` finds "Unreal Engine 5".
-fn plain(name: &str) -> String {
-    let name = name.to_lowercase().replace("engine", "");
-    name.chars().filter(|c| c.is_alphanumeric()).collect()
-}
-
-/// The one that is called so, or the only one that begins so.
-fn pick<T>(all: Vec<(String, T)>, wanted: &str, what: &str) -> Result<T> {
-    let names: Vec<String> = all.iter().map(|a| a.0.clone()).collect();
-    let key = plain(wanted);
-    let exact = names.iter().position(|n| plain(n) == key);
-    let mut begins = names.iter().enumerate();
-    let begins: Vec<usize> = begins
-        .by_ref()
-        .filter(|(_, n)| !key.is_empty() && plain(n).starts_with(&key))
-        .map(|(i, _)| i)
-        .collect();
-    let at = exact.or((begins.len() == 1).then(|| begins[0]));
-    match at.and_then(|at| all.into_iter().nth(at)) {
-        Some((_, found)) => Ok(found),
-        None => {
-            let names = names.join(", ");
-            wrong(format!("no {what} is called {wanted}; there are: {names}"))
-        }
-    }
-}
-
-fn preset(paths: &Paths, name: &str) -> Result<Preset> {
-    let own = peltit_engines::own(&paths.engines_dir());
-    let own = own.into_iter().filter_map(|p| p.1.ok());
-    let all = own.chain(Preset::known());
-    pick(all.map(|p| (p.name.clone(), p)).collect(), name, "preset")
-}
-
-fn material(paths: &Paths, name: &str) -> Result<Worn> {
-    let library = peltit_material::Library::new(paths.materials_dir());
-    let own = library.list().into_iter().map(|e| e.material);
-    let own = own.map(|m| (m.name, m.graph));
-    let known = Builtin::ALL
-        .into_iter()
-        .map(|b| (format!("{b:?}"), peltit_material::builtin(b)));
-    let all = own.chain(known);
-    let all = all.map(|(n, g)| (n.clone(), Worn::new(n, g, Area::All)));
-    pick(all.collect(), name, "material")
-}
-
 fn uv(args: &UvArgs) -> Result<peltit_uv::Settings> {
     let how = peltit_uv::Settings {
         size: args.size,
@@ -101,16 +54,15 @@ fn uv(args: &UvArgs) -> Result<peltit_uv::Settings> {
 }
 
 fn source(path: &Path) -> Result<Source> {
-    let Some(format) = Format::of(path) else {
-        return wrong(format!("{} is not a model", path.display()));
-    };
-    Ok(Source {
-        path: path.to_owned(),
-        more: Vec::new(),
-        frame: format.guess(),
-        repair: None,
-        reduce: None,
-    })
+    Ok(plan::source(path)?)
+}
+
+fn shelves(paths: &Paths) -> Shelves {
+    Shelves {
+        engines: paths.engines_dir(),
+        materials: paths.materials_dir(),
+        recipes: paths.recipes_dir(),
+    }
 }
 
 /// The folder of a file, also of one that is named alone.
@@ -142,11 +94,12 @@ pub(crate) fn bake(args: BakeArgs, paths: &Paths, to: &mut Screen<'_>) -> Result
         size: args.uv.size,
         padding: args.uv.padding,
         flip_y: args.directx,
+        denoise: args.denoise,
         ..peltit_bake::Settings::default()
     }));
     match &args.preset {
         Some(name) => {
-            let preset = preset(paths, name)?;
+            let preset = shelves(paths).preset(name)?;
             p.set_export(Some(Export {
                 preset,
                 ..Export::default()
@@ -169,7 +122,7 @@ pub(crate) fn bake(args: BakeArgs, paths: &Paths, to: &mut Screen<'_>) -> Result
         cpu: args.cpu,
         ..chosen(&[Some(args.low), args.high, args.cage])
     };
-    Ok(go(&p, &[], &options, &args.common, to))
+    Ok(go(&p, &[], &options, &args.common, paths, to))
 }
 
 /// The user has named these files by hand, so they may be anywhere.
@@ -228,13 +181,13 @@ pub(crate) fn export(args: ExportArgs, paths: &Paths, to: &mut Screen<'_>) -> Re
         }));
     }
     if let Some(name) = &args.material {
-        p.set_materials(vec![material(paths, name)?]);
+        p.set_materials(vec![shelves(paths).material(name)?]);
         p.set_textures(Textures {
             size: Some(args.size),
             ..Textures::default()
         });
     }
-    let preset = preset(paths, &args.preset)?;
+    let preset = shelves(paths).preset(&args.preset)?;
     p.set_export(Some(Export {
         preset,
         ..Export::default()
@@ -245,21 +198,11 @@ pub(crate) fn export(args: ExportArgs, paths: &Paths, to: &mut Screen<'_>) -> Re
         replace: args.common.replace,
         ..Options::default()
     };
-    Ok(go(&p, &tasks, &options, &args.common, to))
-}
-
-/// The recipes of the program and those of the user.
-fn all_recipes(paths: &Paths) -> Vec<(Option<PathBuf>, Recipe)> {
-    let own = Recipe::list(&paths.recipes_dir());
-    let own = own
-        .into_iter()
-        .filter_map(|(file, r)| Some((Some(file), r.ok()?)));
-    let known = peltit_work::recipes::known().into_iter();
-    own.chain(known.map(|(_, r)| (None, r))).collect()
+    Ok(go(&p, &tasks, &options, &args.common, paths, to))
 }
 
 pub(crate) fn recipes(paths: &Paths, json: bool, to: &mut Screen<'_>) {
-    let all = all_recipes(paths);
+    let all = shelves(paths).recipes();
     if json {
         let one = |(file, r): &(Option<PathBuf>, Recipe)| {
             json!({
@@ -288,9 +231,7 @@ pub(crate) fn run(args: RunArgs, paths: &Paths, to: &mut Screen<'_>) -> Result<b
     } else if end == "peltit" {
         peltit_project::load(&file).map_err(text)?.project
     } else {
-        let all = all_recipes(paths).into_iter();
-        let all = all.map(|(_, r)| (r.name.clone(), r)).collect();
-        pick(all, &args.recipe, "recipe")?.project
+        shelves(paths).recipe(&args.recipe)?.project
     };
     if let Some(gone) = args.models.iter().find(|m| !m.exists()) {
         return wrong(format!("{} is not there", gone.display()));
@@ -320,7 +261,7 @@ pub(crate) fn run(args: RunArgs, paths: &Paths, to: &mut Screen<'_>) -> Result<b
         if !args.models.is_empty() && given.is_empty() {
             return wrong("there are no models in the folder");
         }
-        return Ok(go(&graph, &given, &options, &args.common, to));
+        return Ok(go(&graph, &given, &options, &args.common, paths, to));
     }
     // What to watch, the folders in it too, and the node it stands for.
     let mut places: Vec<(PathBuf, bool, Option<u32>)> = Vec::new();
@@ -361,7 +302,7 @@ pub(crate) fn run(args: RunArgs, paths: &Paths, to: &mut Screen<'_>) -> Result<b
         let watch = Watch::start(&folder, deep, written.clone(), QUIET, found);
         watches.push(watch.map_err(|e| Wrong(format!("{}: {e}", folder.display())))?);
     }
-    let mut runner = Runner::default();
+    let mut runner = Runner::new(ai(paths));
     if !given.is_empty() || args.models.is_empty() {
         one(&mut runner, &graph, &given, &options, &args.common, to);
     }
@@ -377,29 +318,20 @@ fn go(
     given: &[Task],
     options: &Options,
     common: &Common,
+    paths: &Paths,
     to: &mut Screen<'_>,
 ) -> bool {
-    one(&mut Runner::default(), graph, given, options, common, to)
+    one(
+        &mut Runner::new(ai(paths)),
+        graph,
+        given,
+        options,
+        common,
+        to,
+    )
 }
 
-fn op_name(op: &Op) -> String {
-    let value = serde_json::to_value(op).unwrap_or_default();
-    value["op"].as_str().unwrap_or_default().to_owned()
-}
-
-fn fact(fact: &Fact) -> Value {
-    match fact {
-        Fact::Triangles(n) => json!({ "triangles": n }),
-        Fact::Islands(n) => json!({ "islands": n }),
-        Fact::Levels(n) => json!({ "levels": n }),
-        Fact::Good(good, tries) => json!({ "good": good, "tries": tries }),
-        Fact::Answer(value, yes) => json!({ "value": value, "yes": yes }),
-        Fact::Files(n) => json!({ "files": n }),
-        Fact::Materials(n) => json!({ "materials": n }),
-    }
-}
-
-fn told(fault: &Fault) -> String {
+pub(crate) fn told(fault: &Fault) -> String {
     match fault {
         Fault::Exists(_) => format!("{fault}; use --replace to write over it"),
         Fault::NoUv => format!("{fault}; use --unwrap or a recipe that makes one"),
@@ -417,96 +349,37 @@ fn one(
     common: &Common,
     to: &mut Screen<'_>,
 ) -> bool {
-    struct Told {
-        names: Vec<String>,
-        steps: Vec<Value>,
-        results: Vec<Value>,
-        lines: Vec<(bool, String)>,
-        since: Instant,
-    }
-    let told_of = Mutex::new(Told {
-        names: Vec::new(),
-        steps: Vec::new(),
-        results: Vec::new(),
-        lines: Vec::new(),
-        since: Instant::now(),
-    });
+    let lines = Mutex::new(Vec::new());
     let err = Mutex::new(&mut *to.err);
-    let outcome = runner.run(graph, given, options, &|| true, &|event| {
-        let mut t = told_of.lock().unwrap_or_else(PoisonError::into_inner);
-        match event {
-            Event::Tasks(tasks) => t.names = tasks.iter().map(|t| t.name.clone()).collect(),
-            Event::Node(_, id, state) => {
-                let op = graph.node(id).map(|n| op_name(&n.op));
-                let mut step = match state {
-                    State::Works(_) | State::Halted => return,
-                    State::Done {
-                        seconds,
-                        kept,
-                        fact: what,
-                    } => {
-                        let mut step = what.as_ref().map_or(json!({}), fact);
-                        step["seconds"] = json!((f64::from(seconds) * 1e3).round() / 1e3);
-                        step["kept"] = json!(kept);
-                        step
-                    }
-                    State::Skipped => json!({ "skipped": true }),
-                    State::Failed(e) => json!({ "error": told(&e) }),
-                };
-                step["node"] = json!(id);
-                step["op"] = json!(op);
-                t.steps.push(step);
-            }
-            Event::Task(at, result) => {
-                let name = t.names.get(at).cloned().unwrap_or_default();
-                let seconds = t.since.elapsed().as_secs_f64();
-                t.since = Instant::now();
-                let steps = std::mem::take(&mut t.steps);
-                let mut about = json!({
-                    "name": name,
-                    "ok": result.is_ok(),
-                    "seconds": (seconds * 1e3).round() / 1e3,
-                    "steps": steps,
-                });
-                let line = match result {
-                    Ok(files) => {
-                        about["files"] = json!(files);
-                        let names = files.iter().map(|f| format!("  {}", f.display()));
-                        let names: Vec<String> = names.collect();
-                        let head = format!("{name}: {} files, {seconds:.1} s", files.len());
-                        (
-                            true,
-                            format!("{head}\n{}", names.join("\n"))
-                                .trim_end()
-                                .to_owned(),
-                        )
-                    }
-                    Err(e) => {
-                        about["error"] = json!(told(&e));
-                        (false, format!("{name}: {}", told(&e)))
-                    }
-                };
-                t.results.push(about);
-                if !common.json {
-                    // Told at once: a folder may take an hour.
-                    let mut err = err.lock().unwrap_or_else(PoisonError::into_inner);
-                    let count =
-                        (t.names.len() > 1).then(|| format!("[{}/{}] ", at + 1, t.names.len()));
-                    if let Some(count) = count {
-                        let state = if line.0 { "done" } else { "failed" };
-                        let _ = writeln!(err, "{count}{name}: {state}");
-                    }
-                    t.lines.push(line);
-                }
-            }
+    let each = |t: &Told<'_>| {
+        if common.json {
+            return;
         }
-    });
-    let t = told_of.into_inner().unwrap_or_else(PoisonError::into_inner);
+        // Told at once: a folder may take an hour.
+        if t.count > 1 {
+            let state = if t.result.is_ok() { "done" } else { "failed" };
+            let mut err = err.lock().unwrap_or_else(PoisonError::into_inner);
+            let _ = writeln!(err, "[{}/{}] {}: {state}", t.at + 1, t.count, t.name);
+        }
+        let line = match t.result {
+            Ok(files) => {
+                let mut line = format!("{}: {} files, {:.1} s", t.name, files.len(), t.seconds);
+                for file in files {
+                    line.push_str(&format!("\n  {}", file.display()));
+                }
+                (true, line)
+            }
+            Err(e) => (false, format!("{}: {}", t.name, told(e))),
+        };
+        let mut lines = lines.lock().unwrap_or_else(PoisonError::into_inner);
+        lines.push(line);
+    };
+    let (outcome, results) = tell::run(runner, graph, given, options, &|| true, &told, &each);
     let well = outcome == Outcome::Done;
     if common.json {
-        to.say(json!({ "ok": well, "results": t.results }));
+        to.say(json!({ "ok": well, "results": results }));
     }
-    for (good, line) in t.lines {
+    for (good, line) in lines.into_inner().unwrap_or_else(PoisonError::into_inner) {
         if good {
             to.say(line);
         } else {

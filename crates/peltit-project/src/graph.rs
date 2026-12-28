@@ -129,8 +129,9 @@ impl Op {
             Op::Unwrap { .. } => 3,
             Op::Levels { .. } => 4,
             Op::Bake { .. } => 5,
-            Op::Material { .. } => 6,
-            Op::Export { .. } | Op::Maps { .. } => 7,
+            Op::Enlarge { .. } => 6,
+            Op::Material { .. } => 7,
+            Op::Export { .. } | Op::Maps { .. } => 8,
             Op::Check { .. } | Op::Retry { .. } | Op::Join => return None,
         })
     }
@@ -214,7 +215,7 @@ impl Project {
             | Op::Reduce { .. }
             | Op::Unwrap { .. }
             | Op::Levels { .. } => Some(Kind::Mesh),
-            Op::Bake { .. } | Op::Retry { .. } => Some(Kind::Maps),
+            Op::Bake { .. } | Op::Retry { .. } | Op::Enlarge { .. } => Some(Kind::Maps),
             Op::Material { .. } => Some(Kind::Asset),
             // Only as much as every branch has.
             Op::Check { .. } | Op::Join => {
@@ -245,6 +246,7 @@ impl Project {
             Op::Bake { .. } => kind == Kind::Mesh,
             // It makes the maps again, so it must know how.
             Op::Retry { .. } => matches!(source.op, Op::Bake { .. }),
+            Op::Enlarge { .. } => kind == Kind::Maps,
             Op::Material { .. } => kind != Kind::Asset && self.slot_of(from.node) == Slot::Low,
             Op::Check { when } => when.what.needs() <= kind,
             Op::Join => true,
@@ -768,7 +770,7 @@ impl Project {
     }
 
     /// Whether the graph makes sense: a file may say anything.
-    pub(crate) fn check(&self) -> Result<(), String> {
+    pub fn check(&self) -> Result<(), String> {
         if self.notes.len() > MOST || !self.notes.iter().all(Note::is_sound) {
             return Err("a frame makes no sense".to_owned());
         }

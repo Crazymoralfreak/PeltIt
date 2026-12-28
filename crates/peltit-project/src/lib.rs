@@ -25,14 +25,14 @@ use peltit_mesh::{Frame, Repair};
 use peltit_uv::Settings;
 use serde::{Deserialize, Serialize};
 
-pub use file::{Error, Loaded, load, read, save, write};
+pub use file::{Error, Loaded, load, paths, read, save, write};
 pub use graph::{BRANCHES, Kind, MOST, Node, Note, Project, Source, Wire};
 pub use history::History;
 pub use recipe::{RECIPE, Recipe};
 
 /// The version of the file. It grows when an older PeltIt could not read
 /// the file rightly.
-pub const FORMAT: u32 = 4;
+pub const FORMAT: u32 = 5;
 pub const EXTENSION: &str = "peltit";
 
 /// What a model is for.
@@ -87,6 +87,14 @@ pub enum Op {
     Bake {
         #[serde(flatten)]
         how: Box<Bake>,
+    },
+    /// Makes the maps of its input larger with a neural network.
+    Enlarge {
+        /// 2 or 4.
+        times: u32,
+        /// With the slower model, which draws finer.
+        #[serde(default)]
+        fine: bool,
     },
     /// Puts materials on the Low-Poly; the baked maps come from its input.
     Material {
@@ -275,6 +283,7 @@ impl Op {
             Op::Reduce { triangles } => *triangles > 0,
             Op::Export { how } => how.is_sound(),
             Op::Model { frame, .. } => frame.is_none_or(|f| f.unit.is_finite() && f.unit > 0.0),
+            Op::Enlarge { times, .. } => matches!(times, 2 | 4),
             Op::Check { when } => when.is_sound(),
             Op::Retry { when, times, wider } => {
                 when.is_sound()

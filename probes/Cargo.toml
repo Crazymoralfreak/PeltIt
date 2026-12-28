@@ -25,6 +25,9 @@ memory-stats = "1.2.0"
 rayon = "1.12.0"
 wgpu = "30.0.2"
 mikktspace-sys = "0.1.1"
+peltit-ai = { path = "../crates/peltit-ai" }
+peltit-texture = { path = "../crates/peltit-texture" }
+peltit-worker = { path = "../crates/peltit-worker" }
 peltit-xatlas = { path = "../crates/peltit-xatlas" }
 peltit-mesh = { path = "../crates/peltit-mesh" }
 peltit-render = { path = "../crates/peltit-render" }

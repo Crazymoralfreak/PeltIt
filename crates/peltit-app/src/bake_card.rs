@@ -11,6 +11,7 @@ use peltit_render::Shading;
 use peltit_ui_kit::Icon;
 use peltit_ui_kit::controls::{self, Button, Kind, fold};
 
+use crate::ai_page::missing_text;
 use crate::asset::{Ask, Asset, file_name, slot_key};
 use crate::bake::{Shown, Trouble, match_key};
 use crate::brush::Brush;
@@ -58,7 +59,9 @@ pub fn show(ui: &mut Ui, asset: &mut Asset, tr: &Localizer) {
     fold(ui, &tr.tr("bake-rays-title"), |ui| {
         rays(ui, asset, tr, &mut new)
     });
-    fold(ui, &tr.tr("bake-soft-title"), |ui| soft(ui, tr, &mut new));
+    fold(ui, &tr.tr("bake-soft-title"), |ui| {
+        soft(ui, asset, tr, &mut new);
+    });
     fold(ui, &tr.tr("bake-skip-title"), |ui| {
         skip(ui, asset, tr, &mut new)
     });
@@ -111,6 +114,7 @@ pub fn error_text(e: &Error, tr: &Localizer) -> String {
         Error::Cage => tr.tr("bake-error-cage"),
         Error::Cancelled => tr.tr("bake-error-cancelled"),
         Error::Image(e) => tr.tr_args("bake-error-image", &[("reason", &e.to_string())]),
+        Error::NoCleaner => missing_text(peltit_ai::catalog::OIDN, tr),
         Error::Gpu(e) => tr.tr_args("bake-error-other", &[("reason", e)]),
     }
 }
@@ -272,6 +276,9 @@ fn results(ui: &mut Ui, asset: &mut Asset, tr: &Localizer) {
     }
     if let Some(reason) = &report.fallback {
         warning(ui, &tr.tr_args("bake-fallback", &[("reason", reason)]));
+    }
+    if let Some(reason) = &report.noisy {
+        warning(ui, &tr.tr_args("bake-noisy", &[("reason", reason)]));
     }
     if baked.input.high.is_none() {
         controls::hint(ui, &tr.tr("bake-from-low"));
@@ -471,7 +478,26 @@ pub fn rays(ui: &mut Ui, asset: &Asset, tr: &Localizer, new: &mut Settings) {
     controls::toggle(ui, &mut new.cpu, &tr.tr("bake-cpu"));
 }
 
-fn soft(ui: &mut Ui, tr: &Localizer, new: &mut Settings) {
+/// Clean maps from fewer rays, or the way to get what makes them.
+pub fn clean(ui: &mut Ui, asset: &mut Asset, tr: &Localizer, new: &mut Settings) {
+    let there = asset.bake.can_clean;
+    // It can always be turned off.
+    ui.add_enabled_ui(there || new.denoise, |ui| {
+        controls::toggle(ui, &mut new.denoise, &tr.tr("bake-denoise"));
+    });
+    if there {
+        controls::hint(ui, &tr.tr("bake-denoise-hint"));
+    } else {
+        controls::hint(ui, &missing_text(peltit_ai::catalog::OIDN, tr));
+        let open = Button::new(tr.tr("ai-open")).icon(Icon::MODEL);
+        if ui.add(open).clicked() {
+            asset.to_ai = true;
+        }
+    }
+}
+
+fn soft(ui: &mut Ui, asset: &mut Asset, tr: &Localizer, new: &mut Settings) {
+    clean(ui, asset, tr, new);
     row(ui, |ui| {
         let all = [16, 32, 64, 128, 256, 512, 1024];
         if let Some(rays) = chooser(ui, &tr.tr("bake-rays"), new.rays, &all) {

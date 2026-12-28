@@ -11,6 +11,7 @@ use std::thread::JoinHandle;
 
 use peltit_project::Project;
 use peltit_settings::{Paths, Settings};
+use peltit_tools::chats::{self, Chat};
 
 /// The journal is started over once it is this long; one older copy is kept.
 const JOURNAL_LIMIT: u64 = 1024 * 1024;
@@ -24,6 +25,9 @@ enum Job {
     Project(PathBuf, Box<Project>),
     /// The copy for a crash and where its project belongs; None removes it.
     Copy(PathBuf, Option<Box<(Project, PathBuf)>>),
+    Chat(Box<Chat>),
+    /// The chat with this id goes.
+    DropChat(String),
 }
 
 /// What the writer tells the window.
@@ -77,6 +81,16 @@ impl Saver {
                             }
                             Job::Copy(path, None) => {
                                 let _ = fs::remove_file(path);
+                            }
+                            Job::Chat(chat) => {
+                                if let Err(e) = chats::save(&paths.chats_dir(), &chat) {
+                                    news.push(Written::Failed(e.to_string()));
+                                }
+                            }
+                            Job::DropChat(id) => {
+                                if let Err(e) = chats::delete(&paths.chats_dir(), &id) {
+                                    news.push(Written::Failed(e.to_string()));
+                                }
                             }
                             Job::Report(path, files) => {
                                 news.push(match write_archive(&path, &files) {
@@ -144,6 +158,14 @@ impl Saver {
     /// Writes or removes the copy for a crash.
     pub fn copy(&self, path: PathBuf, copy: Option<(Project, PathBuf)>) {
         self.send(Job::Copy(path, copy.map(Box::new)));
+    }
+
+    pub fn chat(&self, chat: Chat) {
+        self.send(Job::Chat(Box::new(chat)));
+    }
+
+    pub fn drop_chat(&self, id: String) {
+        self.send(Job::DropChat(id));
     }
 
     pub fn report(&self, path: PathBuf, files: Vec<(String, String)>) {

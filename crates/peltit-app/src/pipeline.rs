@@ -1061,6 +1061,10 @@ impl Pipeline {
             let p = controls::palette(ui);
             let text = egui::RichText::new(fault_text(fault, tr)).color(p.danger);
             ui.add(egui::Label::new(text.size(13.0)).wrap());
+            if matches!(fault, Fault::Missing(_)) {
+                let open = Button::new(tr.tr("ai-open")).icon(Icon::MODEL);
+                asset.to_ai |= ui.add(open).clicked();
+            }
             if matches!(fault, Fault::Exists(_)) {
                 let again = Button::new(tr.tr("run-replace")).icon(Icon::PLAY);
                 if ui.add_enabled(!runs.busy(), again).clicked() {
@@ -1385,7 +1389,7 @@ impl PeltItApp {
         }
     }
 
-    fn change_graph(&mut self, ctx: &egui::Context, graph: Project) {
+    pub(crate) fn change_graph(&mut self, ctx: &egui::Context, graph: Project) {
         self.asset.history.change(|p| *p = graph);
         self.asset.sync(ctx);
     }

@@ -167,3 +167,29 @@ fn a_channel_is_read_as_it_is_typed() {
     }
     assert!(channel("2").is_err() && channel(":g").is_err());
 }
+
+#[test]
+fn networks_are_listed_and_missed_with_a_hint() {
+    let dir = cube();
+    let (end, out, _) = call(dir.path(), "models --json");
+    let told: Value = serde_json::from_str(&out).unwrap();
+    let all = told["models"].as_array().unwrap();
+    assert!(end == DONE && !all.is_empty());
+    assert!(
+        all.iter()
+            .all(|m| m["installed"] == false && m["bytes"].as_u64() > Some(0))
+    );
+    let picture = dir.path().join("wood.png");
+    Image::new(8, 8, 3).write_png(&picture, false).unwrap();
+    let (end, _, err) = call(dir.path(), "upscale @/wood.png");
+    assert!(end == FAILED && err.contains("peltit models"), "{err}");
+    assert_eq!(call(dir.path(), "upscale @/wood.png -t 3").0, USAGE);
+    assert_eq!(call(dir.path(), "models install nothing").0, USAGE);
+    // It is told before the bake, not after it.
+    let bake = "bake --low @/box_low.obj -m ao -s 64 --padding 2 --cpu --unwrap --denoise -o @/out";
+    let (end, _, err) = call(dir.path(), bake);
+    assert!(
+        end == FAILED && err.contains("Denoise is not installed"),
+        "{err}"
+    );
+}

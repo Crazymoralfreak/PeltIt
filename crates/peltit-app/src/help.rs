@@ -3,7 +3,6 @@
 //! The help page: articles with a search, and the way into the tours.
 
 use eframe::egui::{self, Ui};
-use egui_commonmark::CommonMarkViewer;
 use peltit_help::Lang;
 use peltit_i18n::Language;
 use peltit_ui_kit::Icon;
@@ -17,6 +16,8 @@ pub fn article_for(page: Page) -> &'static str {
     match page {
         Page::Asset => "models",
         Page::Pipeline | Page::Batch | Page::Recipes => "pipeline",
+        Page::Ai => "networks",
+        Page::Assistant => "assistant",
         Page::Journal => "problems",
         Page::Settings => "settings",
         Page::About => "updates",
@@ -59,6 +60,10 @@ impl PeltItApp {
             if ui.add_enabled(!self.runs.busy(), button).clicked() {
                 tour = Some(Course::Pipeline);
             }
+            let button = Button::new(self.tr.tr("tour-start-assistant")).icon(Icon::PLAY);
+            if ui.add_enabled(!self.assistant.busy(), button).clicked() {
+                tour = Some(Course::Assistant);
+            }
         });
         let lang = match self.tr.language() {
             Language::Russian => Lang::Ru,
@@ -90,9 +95,7 @@ impl PeltItApp {
             });
         pages::column(ui, |ui| {
             let text = peltit_help::find(self.help_article).map_or("", |a| a.text(lang));
-            // egui has no bold; what matters is told apart by colour.
-            ui.visuals_mut().widgets.active.fg_stroke.color = p.accent;
-            CommonMarkViewer::new().show(ui, &mut self.help_cache, text);
+            pages::markdown(ui, &mut self.help_cache, text);
         });
         if let Some(course) = tour {
             self.start_tour(course);

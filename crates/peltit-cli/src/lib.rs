@@ -10,11 +10,13 @@
 //! They do the same work as the window, by the same code. A result goes to
 //! the standard output, what is wrong to the error output.
 
+mod models;
 mod pictures;
 mod work;
 
 use std::io::Write;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 use clap::{Args, Subcommand, ValueEnum};
 use peltit_settings::Paths;
@@ -34,6 +36,10 @@ pub enum Command {
     Unwrap(UnwrapArgs),
     /// Make PBR maps from photos
     Texture(TextureArgs),
+    /// Make textures larger with a neural network
+    Upscale(UpscaleArgs),
+    /// List, download or remove the neural networks
+    Models(ModelsArgs),
     /// Put grey maps into the channels of one image
     Pack(PackArgs),
     /// Write models with their textures for an engine
@@ -54,6 +60,11 @@ pub enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Serve the tools of PeltIt to an AI program by the Model Context Protocol
+    #[command(
+        long_about = "Serve the tools of PeltIt to an AI program by the Model Context Protocol, over the standard streams. What it may do is set in the window: Assistant, Set up."
+    )]
+    Mcp,
 }
 
 /// What all commands that write have in common.
@@ -111,6 +122,9 @@ pub struct BakeArgs {
     /// Fast, with a quarter of the size
     #[arg(long)]
     draft: bool,
+    /// Take the noise out of the soft maps with Intel Open Image Denoise
+    #[arg(long)]
+    denoise: bool,
     /// Without the graphics card
     #[arg(long)]
     cpu: bool,
@@ -199,6 +213,52 @@ pub enum ImageName {
     Dds,
 }
 
+#[derive(Debug, Args)]
+pub struct UpscaleArgs {
+    #[arg(required = true)]
+    images: Vec<PathBuf>,
+    /// How many times larger: 2 or 4
+    #[arg(short, long, default_value_t = 2)]
+    times: u32,
+    /// With the slower model, which draws finer
+    #[arg(long)]
+    fine: bool,
+    /// The images are normal maps
+    #[arg(long)]
+    normals: bool,
+    /// The images repeat, and must do so afterwards
+    #[arg(long)]
+    seamless: bool,
+    /// With 16 bits in a channel, for PNG and TIFF
+    #[arg(long)]
+    deep: bool,
+    /// Without the graphics card
+    #[arg(long)]
+    cpu: bool,
+    /// The folder for the files; without it, beside each image
+    #[arg(short, long)]
+    out: Option<PathBuf>,
+    #[command(flatten)]
+    common: Common,
+}
+
+#[derive(Debug, Args)]
+pub struct ModelsArgs {
+    #[command(subcommand)]
+    action: Option<ModelAction>,
+    /// Print JSON
+    #[arg(long, global = true)]
+    json: bool,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ModelAction {
+    /// Download a network and what it needs; sizes and licences are shown
+    Install { id: String },
+    /// Delete a network
+    Remove { id: String },
+}
+
 /// Each channel is a file or a number from 0 to 1. After the file may stand
 /// which channel of it to take, and that it is upside down:
 /// `rough.png:g:invert`.
@@ -274,6 +334,12 @@ pub struct RunArgs {
 #[derive(Debug)]
 struct Wrong(String);
 
+impl From<String> for Wrong {
+    fn from(text: String) -> Self {
+        Self(text)
+    }
+}
+
 type Result<T> = std::result::Result<T, Wrong>;
 
 fn wrong<T>(text: impl Into<String>) -> Result<T> {
@@ -282,7 +348,7 @@ fn wrong<T>(text: impl Into<String>) -> Result<T> {
 
 /// Where a command writes.
 struct Screen<'a> {
-    out: &'a mut dyn Write,
+    out: &'a mut (dyn Write + Send),
     err: &'a mut (dyn Write + Send),
 }
 
@@ -297,11 +363,27 @@ impl Screen<'_> {
     }
 }
 
+fn serve(paths: &Paths, to: &mut Screen<'_>) {
+    let ai = Arc::new(peltit_ai::Ai::new(paths.models_dir()));
+    let file = paths.settings_file();
+    let settings = move || peltit_settings::load(&file).0;
+    let tools = peltit_tools::Tools {
+        runner: Arc::new(Mutex::new(peltit_work::run::Runner::new(Arc::clone(&ai)))),
+        paths: paths.clone(),
+        ai,
+        // Read for each call: the user may change it in the window.
+        agents: Arc::new(move || settings().agents),
+        host: None,
+    };
+    let input = std::io::stdin().lock();
+    peltit_mcp::serve(&tools, input, &mut to.out);
+}
+
 /// Runs a command and tells how the program should end.
 pub fn run(
     command: Command,
     paths: &Paths,
-    out: &mut dyn Write,
+    out: &mut (dyn Write + Send),
     err: &mut (dyn Write + Send),
 ) -> u8 {
     let mut screen = Screen { out, err };
@@ -310,11 +392,17 @@ pub fn run(
         Command::Bake(args) => work::bake(args, paths, to),
         Command::Unwrap(args) => work::unwrap(&args, to),
         Command::Texture(args) => pictures::texture(&args, to),
+        Command::Upscale(args) => models::upscale(&args, paths, to),
+        Command::Models(args) => models::models(&args, paths, to),
         Command::Pack(args) => pictures::pack(&args, to),
         Command::Export(args) => work::export(args, paths, to),
         Command::Run(args) => work::run(args, paths, to),
         Command::Recipes { json } => {
             work::recipes(paths, json, to);
+            Ok(true)
+        }
+        Command::Mcp => {
+            serve(paths, to);
             Ok(true)
         }
         Command::Info { files, json } => Ok(pictures::info(&files, json, to)),

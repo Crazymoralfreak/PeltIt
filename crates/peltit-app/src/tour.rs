@@ -25,6 +25,7 @@ pub enum Course {
     Material,
     Export,
     Pipeline,
+    Assistant,
 }
 
 impl Course {
@@ -38,6 +39,7 @@ impl Course {
             Course::Material => "material",
             Course::Export => "export",
             Course::Pipeline => "pipeline",
+            Course::Assistant => "assistant",
         }
     }
 
@@ -50,6 +52,7 @@ impl Course {
             Course::Material => &MATERIAL,
             Course::Export => &EXPORT,
             Course::Pipeline => &PIPELINE,
+            Course::Assistant => &ASSISTANT,
         }
     }
 }
@@ -92,6 +95,11 @@ pub enum Target {
     Canvas,
     AddStep,
     RunSteps,
+    NavAssistant,
+    ChatExamples,
+    ChatProposal,
+    ChatSetup,
+    ChatAccess,
 }
 
 /// What finishes a step.
@@ -132,6 +140,13 @@ enum Done {
     StepChosen,
     StepAdded,
     Ran,
+    /// The assistant has proposed a change.
+    ChangeProposed,
+    /// The change is in the project.
+    ChangeAccepted,
+    SetupOpened,
+    /// There is nothing to do, only to read.
+    Read,
 }
 
 /// One step of a tour.
@@ -248,10 +263,34 @@ const PIPELINE: [Step; 5] = [
     },
 ];
 
+const fn on_chat(target: Target, done: Done) -> Step {
+    Step {
+        target,
+        page: Some(Page::Assistant),
+        done,
+    }
+}
+
+/// The ball with bumps. The answers are rehearsed: no language model is
+/// needed, and nothing is sent.
+const ASSISTANT: [Step; 5] = [
+    Step {
+        target: Target::NavAssistant,
+        page: None,
+        done: Done::Opened(Page::Assistant),
+    },
+    on_chat(Target::ChatExamples, Done::ChangeProposed),
+    on_chat(Target::ChatProposal, Done::ChangeAccepted),
+    on_chat(Target::ChatSetup, Done::SetupOpened),
+    on_chat(Target::ChatAccess, Done::Read),
+];
+
 /// What the user had open while a tour shows a model of its own.
 pub struct Stash {
     pub asset: Asset,
     layouts: crate::layout::Layouts,
+    /// The conversation of the user.
+    chat: Option<peltit_tools::chats::Chat>,
 }
 
 impl Step {
@@ -292,6 +331,11 @@ impl Step {
             Target::AddStep => ("tour-add-step", "tour-add-step-text"),
             Target::RunSteps => ("tour-run", "tour-run-text"),
             Target::NavRecipes => ("tour-recipes", "tour-recipes-text"),
+            Target::NavAssistant => ("tour-assistant", "tour-assistant-text"),
+            Target::ChatExamples => ("tour-chat-ask", "tour-chat-ask-text"),
+            Target::ChatProposal => ("tour-chat-accept", "tour-chat-accept-text"),
+            Target::ChatSetup => ("tour-chat-setup", "tour-chat-setup-text"),
+            Target::ChatAccess => ("tour-chat-access", "tour-chat-access-text"),
         }
     }
 }
@@ -375,6 +419,10 @@ impl PeltItApp {
             self.asset = stash.asset;
             self.layouts = stash.layouts;
             self.pipeline.renew();
+            if let Some(chat) = stash.chat {
+                self.assistant.stop();
+                self.assistant.end_rehearsal(chat);
+            }
             // Files of the tour, and what it ran, go with it.
             if self.files.take().is_some() {
                 self.runs.canvas = None;
@@ -410,9 +458,12 @@ impl PeltItApp {
                     let folder = self.files.as_ref().map(|f| f.path());
                     sample::piped(render, step, folder.unwrap_or("".as_ref()))
                 }
+                Course::Assistant => self.rehearse(render, step),
                 _ => sample::asset(render, step),
             };
             let asset = std::mem::replace(&mut self.asset, asset);
+            let chat = (course == Course::Assistant && self.stash.is_none())
+                .then(|| self.assistant.begin_rehearsal());
             // A node may be chosen from before.
             self.flow = crate::flow::Flow::default();
             self.pipeline.renew();
@@ -420,6 +471,7 @@ impl PeltItApp {
                 self.stash = Some(Stash {
                     asset,
                     layouts: std::mem::take(&mut self.layouts),
+                    chat,
                 });
                 match course {
                     Course::Uv => self.layouts.choose(Preset::Uv.id()),
@@ -562,6 +614,13 @@ impl PeltItApp {
                 let board = self.runs.canvas.as_ref();
                 board.is_some_and(|b| b.outcome == Some(peltit_work::run::Outcome::Done))
             }
+            Done::ChangeProposed => self.assistant.proposal().is_some(),
+            Done::ChangeAccepted => {
+                let how = asset.history.now().bake();
+                how.is_some_and(|b| b.size == LARGER) && !self.assistant.busy()
+            }
+            Done::SetupOpened => self.assistant.setup_open,
+            Done::Read => false,
             Done::AssetAsked => asset.ask == Some(crate::asset::Ask::AssetFolder),
         };
         if done {
@@ -585,6 +644,12 @@ impl PeltItApp {
             // Or closed the dialog it is in.
             if matches!(step.target, Target::Findings | Target::WriteAsset) {
                 self.asset.export.open = true;
+            }
+            // The setting of the assistant was closed again, or opened too soon.
+            match step.target {
+                Target::ChatAccess => self.assistant.setup_open = true,
+                Target::ChatExamples | Target::ChatProposal => self.assistant.setup_open = false,
+                _ => {}
             }
             ctx.request_repaint();
             return;
@@ -686,6 +751,31 @@ impl PeltItApp {
             }
             None => {}
         }
+    }
+}
+
+/// The side of the maps that the rehearsed answer proposes.
+const LARGER: u32 = 2048;
+
+impl PeltItApp {
+    /// The model and the conversation as `step` finds them.
+    fn rehearse(&mut self, render: Option<eframe::egui_wgpu::RenderState>, step: usize) -> Asset {
+        let mut asset = sample::baked(render, 0);
+        let now = asset.history.now();
+        let mut bakes = now.nodes().iter();
+        let bake = bakes.find(|n| matches!(n.op, peltit_project::Op::Bake { .. }));
+        let bake = bake.map_or(0, |n| n.id);
+        if step >= 3 {
+            asset.change_bake(|b| b.size = LARGER);
+        }
+        self.assistant.stop();
+        self.assistant.setup_open = step >= 4;
+        self.assistant.rehearse(crate::assistant::Rehearsal {
+            bake,
+            size: LARGER,
+            done: self.tr.tr("tour-chat-done"),
+        });
+        asset
     }
 }
 

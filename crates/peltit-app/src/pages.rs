@@ -18,6 +18,17 @@ pub(crate) fn header(ui: &mut Ui, title: &str) {
     header_with(ui, title, |_| {});
 }
 
+/// A text with headings and lists.
+pub fn markdown(ui: &mut Ui, cache: &mut egui_commonmark::CommonMarkCache, text: &str) {
+    ui.scope(|ui| {
+        // egui has no bold; what matters is told apart by colour.
+        ui.visuals_mut().widgets.active.fg_stroke.color = controls::palette(ui).accent;
+        // The number of a list item stands on the line of its text.
+        ui.spacing_mut().interact_size.y = ui.text_style_height(&egui::TextStyle::Body);
+        egui_commonmark::CommonMarkViewer::new().show(ui, cache, text);
+    });
+}
+
 /// A header with `actions`, placed from the right.
 pub(crate) fn header_with(ui: &mut Ui, title: &str, actions: impl FnOnce(&mut Ui)) {
     let p = controls::palette(ui);

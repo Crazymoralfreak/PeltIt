@@ -16,10 +16,10 @@ use peltit_ui_kit::controls::{self, Button};
 use peltit_ui_kit::{Icon, Palette};
 
 use crate::asset::{Ask, Asset, file_name, slot_key};
-use crate::bake_card::{map_name, maps, quality, rays};
+use crate::bake_card::{clean, map_name, maps, quality, rays};
 use crate::canvas::{Mark, pick, whole};
 use crate::material_card::slider;
-use crate::parameters::{grouped, row};
+use crate::parameters::{choice, grouped, row};
 use crate::uv_card::{self, chooser, number};
 
 pub const WIDTH: f32 = 190.0;
@@ -208,6 +208,10 @@ pub fn parts() -> Vec<(Group, Vec<Part>)> {
                 node(Op::Bake {
                     how: Box::default(),
                 }),
+                node(Op::Enlarge {
+                    times: 2,
+                    fine: false,
+                }),
                 node(Op::Material {
                     layers: Vec::new(),
                     textures: Default::default(),
@@ -252,6 +256,7 @@ fn name_key(op: &Op) -> &'static str {
         Op::Unwrap { .. } => "step-unwrap",
         Op::Levels { .. } => "step-levels",
         Op::Bake { .. } => "step-bake",
+        Op::Enlarge { .. } => "step-enlarge",
         Op::Material { .. } => "step-material",
         Op::Export { .. } => "step-export",
         Op::Maps { .. } => "step-write",
@@ -271,6 +276,7 @@ fn about_key(op: &Op) -> &'static str {
         Op::Unwrap { .. } => "step-unwrap-hint",
         Op::Levels { .. } => "step-levels-hint",
         Op::Bake { .. } => "step-bake-hint",
+        Op::Enlarge { .. } => "step-enlarge-hint",
         Op::Material { .. } => "step-material-hint",
         Op::Export { .. } => "step-export-hint",
         Op::Maps { .. } => "step-write-hint",
@@ -288,6 +294,7 @@ pub fn icon(op: &Op) -> Icon {
         Op::Reduce { .. } | Op::Levels { .. } => Icon::LOD,
         Op::Unwrap { .. } => Icon::ISLAND,
         Op::Bake { .. } => Icon::BAKE,
+        Op::Enlarge { .. } => Icon::MODEL,
         Op::Material { .. } => Icon::SPHERE,
         Op::Export { .. } => Icon::EXPORT,
         Op::Maps { .. } => Icon::IMAGE,
@@ -338,6 +345,14 @@ pub fn summary(op: &Op, tr: &Localizer) -> String {
             let short = |n: String| n.split(':').next().unwrap_or_default().to_owned();
             let maps: Vec<String> = maps.map(short).collect();
             format!("{} · {}", how.size, maps.join(", "))
+        }
+        Op::Enlarge { times, fine } => {
+            let key = if *fine {
+                "enlarge-fine"
+            } else {
+                "enlarge-fast"
+            };
+            format!("{times}× · {}", tr.tr(key))
         }
         Op::Material { layers, .. } => {
             let names: Vec<&str> = layers.iter().map(|l| l.name.as_str()).collect();
@@ -424,7 +439,9 @@ pub fn outputs(node: &Node) -> Vec<(Wire, &'static str)> {
             ),
         ],
         _ if !node.op.gives() => Vec::new(),
-        Op::Bake { .. } | Op::Retry { .. } => vec![(node.id.into(), kind_key(Kind::Maps))],
+        Op::Bake { .. } | Op::Retry { .. } | Op::Enlarge { .. } => {
+            vec![(node.id.into(), kind_key(Kind::Maps))]
+        }
         Op::Material { .. } => vec![(node.id.into(), kind_key(Kind::Asset))],
         Op::Join => {
             let further = Socket {
@@ -541,6 +558,30 @@ pub fn settings(ui: &mut Ui, asset: &mut Asset, id: u32, op: &mut Op, tr: &Local
             maps(ui, asset, tr, how);
             quality(ui, tr, how);
             controls::fold(ui, &tr.tr("bake-rays-title"), |ui| rays(ui, asset, tr, how));
+            clean(ui, asset, tr, how);
+        }
+        Op::Enlarge { times, fine } => {
+            row(ui, |ui| {
+                controls::hint(ui, &tr.tr("enlarge-times"));
+                for n in [2, 4] {
+                    if choice(ui, &format!("{n}×"), *times == n) {
+                        *times = n;
+                    }
+                }
+            });
+            row(ui, |ui| {
+                controls::hint(ui, &tr.tr("enlarge-quality"));
+                for (name, on) in [
+                    (tr.tr("enlarge-fast"), false),
+                    (tr.tr("enlarge-fine"), true),
+                ] {
+                    if choice(ui, &name, *fine == on) {
+                        *fine = on;
+                    }
+                }
+            });
+            let open = Button::new(tr.tr("ai-open")).icon(Icon::MODEL);
+            asset.to_ai |= ui.add(open).clicked();
         }
         Op::Material { layers, textures } => {
             let mut gone = None;

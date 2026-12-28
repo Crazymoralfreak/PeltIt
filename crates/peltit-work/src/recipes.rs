@@ -2,10 +2,10 @@
 
 //! The recipes that come with the program.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use peltit_engines::Preset;
-use peltit_project::{Export, Levels, Measure, Op, Project, Recipe, Slot, When, Wire};
+use peltit_project::{Export, Levels, Measure, Op, Project, RECIPE, Recipe, Slot, When, Wire};
 
 /// From a pair of models to the files of an engine. A model without a UV gets
 /// one, and maps with holes are made again.
@@ -163,6 +163,31 @@ fn give_uv(p: &mut Project, from: Wire, to: u32) -> Option<()> {
         p.join(a, b);
     }
     Some(())
+}
+
+/// A name for a file that no other recipe has.
+pub fn free(folder: &Path, name: &str) -> PathBuf {
+    let plain: String = name
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || " -_".contains(c) {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(80)
+        .collect();
+    let plain = match plain.trim() {
+        "" => "recipe",
+        plain => plain,
+    };
+    let numbered = (2..).map(|i| format!("{plain} {i}"));
+    std::iter::once(plain.to_owned())
+        .chain(numbered)
+        .map(|n| folder.join(format!("{n}.{RECIPE}")))
+        .find(|f| !f.exists())
+        .unwrap_or_else(|| folder.join(format!("{plain}.{RECIPE}")))
 }
 
 #[cfg(test)]

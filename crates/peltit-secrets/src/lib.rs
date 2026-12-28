@@ -16,8 +16,9 @@ const SERVICE: &str = "PeltIt";
 /// The secrets PeltIt keeps.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum SecretId {
-    /// The key of the assistant's language model.
-    ChatKey,
+    /// The key of the assistant's language model, by its host: a key must
+    /// not go to another server when the address changes.
+    ChatKey(String),
     /// The key of an external MCP server, by its id in the settings.
     McpKey(String),
 }
@@ -25,7 +26,7 @@ pub enum SecretId {
 impl SecretId {
     fn account(&self) -> String {
         match self {
-            SecretId::ChatKey => "chat-model-key".to_owned(),
+            SecretId::ChatKey(host) => format!("chat-model-key:{host}"),
             SecretId::McpKey(id) => format!("mcp-key:{id}"),
         }
     }
@@ -167,14 +168,14 @@ mod tests {
     #[cfg(any(target_os = "windows", target_os = "macos"))]
     #[test]
     fn system_keyring_opens() {
-        assert!(SystemStore::entry(&SecretId::ChatKey).is_ok());
+        assert!(SystemStore::entry(&SecretId::ChatKey("localhost".into())).is_ok());
     }
 
     #[test]
     fn accounts_are_distinct() {
         assert_ne!(
-            SecretId::ChatKey.account(),
-            SecretId::McpKey("chat-model-key".into()).account()
+            SecretId::ChatKey("a".into()).account(),
+            SecretId::McpKey("a".into()).account()
         );
     }
 }

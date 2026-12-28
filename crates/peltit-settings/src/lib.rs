@@ -100,6 +100,16 @@ impl Paths {
         self.data.join("autosave")
     }
 
+    /// Neural networks and what runs them, once downloaded.
+    pub fn models_dir(&self) -> PathBuf {
+        self.data.join("models")
+    }
+
+    /// The conversations with the assistant.
+    pub fn chats_dir(&self) -> PathBuf {
+        self.data.join("chats")
+    }
+
     /// Notes left by a crash.
     pub fn crash_dir(&self) -> PathBuf {
         self.data.join("crashes")
@@ -160,6 +170,59 @@ pub struct Settings {
     pub updates: UpdateSettings,
     /// Where `sbsrender` of Adobe is, if the user has shown it.
     pub substance: Option<PathBuf>,
+    pub agents: Agents,
+    pub chat: Chat,
+    /// External MCP servers whose tools the assistant may use.
+    pub servers: Vec<Server>,
+}
+
+/// What the assistant and programs that come by MCP may do. All of it is
+/// off until the user allows it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Agents {
+    /// The only folders with files they may read and write.
+    pub folders: Vec<PathBuf>,
+    pub overwrite: bool,
+    pub delete: bool,
+    pub download: bool,
+    /// Talk to servers outside this computer.
+    pub outside: bool,
+}
+
+/// The language model of the assistant: any server that speaks as OpenAI
+/// does. Its key is in the keyring of the system, not here.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Chat {
+    pub url: String,
+    pub model: String,
+}
+
+/// Whether the assistant may use a tool of an external server.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Permit {
+    #[default]
+    Ask,
+    Allow,
+    Deny,
+}
+
+/// An external MCP server: a program, or an address if `url` is not empty.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Server {
+    pub id: String,
+    pub name: String,
+    pub on: bool,
+    pub command: String,
+    pub args: Vec<String>,
+    /// Names of environment variables; the values are in the keyring.
+    pub env: Vec<String>,
+    pub url: String,
+    /// By the name of the tool; the rest is asked for.
+    pub tools: BTreeMap<String, Permit>,
 }
 
 /// The step a tour goes on from, and whether it was once passed to the end.
@@ -198,6 +261,9 @@ impl Default for Settings {
             updates: UpdateSettings::default(),
             crash_seen: None,
             substance: None,
+            agents: Agents::default(),
+            chat: Chat::default(),
+            servers: Vec::new(),
         }
     }
 }

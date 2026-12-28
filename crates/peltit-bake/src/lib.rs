@@ -44,6 +44,19 @@ pub enum Error {
     Image(#[from] peltit_texture::Error),
     #[error("the graphics card failed: {0}")]
     Gpu(String),
+    #[error("Intel Open Image Denoise is not installed")]
+    NoCleaner,
+}
+
+/// Takes the noise out of maps.
+pub trait Cleaner: Send + Sync {
+    fn is_ready(&self) -> bool;
+    fn clean(
+        &self,
+        image: &Image,
+        cpu: bool,
+        go_on: &(dyn Fn() -> bool + Sync),
+    ) -> Result<Image, String>;
 }
 
 /// The models of a bake.
@@ -158,6 +171,8 @@ pub struct Report {
     pub fallback: Option<String>,
     /// Maps taken from the last bake.
     pub reused: usize,
+    /// Why the noise is still there though it was to be taken out.
+    pub noisy: Option<String>,
 }
 
 impl Report {
@@ -322,6 +337,8 @@ struct Kept {
 pub struct Baker {
     kept: Option<Kept>,
     card: Option<Result<Gpu, String>>,
+    /// Takes the noise out of soft maps, if the settings want it.
+    cleaner: Option<Arc<dyn Cleaner>>,
 }
 
 enum Tracer<'a> {
@@ -728,6 +745,13 @@ fn kernel(map: Map) -> Option<Kernel> {
 }
 
 impl Baker {
+    pub fn new(cleaner: Arc<dyn Cleaner>) -> Self {
+        Self {
+            cleaner: Some(cleaner),
+            ..Self::default()
+        }
+    }
+
     /// Bakes. `last`: maps it has already are not made again if the models
     /// and the settings behind them are the same.
     pub fn bake(
@@ -754,6 +778,7 @@ impl Baker {
             !fresh
                 && same.is_some_and(|l| {
                     l.settings.same_map(settings, m)
+                        && (l.report.noisy.is_none() || kernel(m).is_none())
                         && l.tiles.iter().all(|t| t.map(&Key::Map(m)).is_some())
                 })
         };
@@ -762,6 +787,12 @@ impl Baker {
         let mut seen = HashSet::new();
         wanted.retain(|m| seen.insert(*m));
         let maps: Vec<Map> = wanted.iter().copied().filter(|m| !reusable(*m)).collect();
+        let cleaner = self.cleaner.clone().filter(|_| settings.denoise);
+        let soft = maps.iter().any(|m| kernel(*m).is_some());
+        // Better now than after a long bake.
+        if settings.denoise && soft && !cleaner.as_ref().is_some_and(|c| c.is_ready()) {
+            return Err(Error::NoCleaner);
+        }
         let reused = wanted.len() - maps.len();
 
         let mut groups = Groups::default();
@@ -881,6 +912,20 @@ impl Baker {
             Some(done) => done,
             None => scenery.tiles(input.tiles, &mut Tracer::Cpu, progress)?,
         };
+
+        if let Some(cleaner) = cleaner {
+            let go_on = || progress(1.0);
+            let all = tiles.iter_mut().flat_map(|t| &mut t.maps);
+            let soft = |k: &Key| matches!(k, Key::Map(m) if kernel(*m).is_some());
+            for (_, image) in all.filter(|m| soft(&m.0)) {
+                match cleaner.clean(image, settings.cpu, &go_on) {
+                    Ok(clean) => *image = Arc::new(clean),
+                    // The maps are good without it too.
+                    Err(e) => report.noisy = Some(e),
+                }
+                step(1.0)?;
+            }
+        }
 
         // In the wanted order, with those that did not change.
         for tile in &mut tiles {

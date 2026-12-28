@@ -29,6 +29,10 @@ Rules that shape the code:
 | `peltit-material` | The library, `.peltmat`, folders of maps, MaterialX, glTF, Substance through the user's own tool; materials worn by a model |
 | `peltit-engines` | Presets of the engines as TOML, names of files, the scripts and materials the engines read |
 | `peltit-render` | The camera and the 3D view, drawn into a texture |
+| `peltit-ai` | The catalogue of networks, their download and check, the process that runs them, talking to a language model |
+| `peltit-worker` | That process: ONNX Runtime and Open Image Denoise. The same executable started with another argument |
+| `peltit-tools` | What an agent can do in PeltIt, its limits, the loop of the assistant, the saved chats |
+| `peltit-mcp` | The Model Context Protocol: PeltIt as a server and as a client |
 | `peltit-settings`, `peltit-secrets`, `peltit-redact`, `peltit-system`, `peltit-update` | Settings and folders, keyring, private names, the system, updates |
 | `probes`, `xtask` | Measurements, checks and release tools |
 
@@ -76,3 +80,17 @@ Every step is also written to a copy in the data folder, next to a file that sta
 3. What a node made is kept under a key of its settings and of all before it, so only what changed is done again.
 4. Files that the runner did not write itself, or that were changed since, are not replaced unless asked for.
 5. Files on other computers are read only if the user has picked them; a graph from somebody else cannot do that. `sbsrender` is never started from here.
+
+## How neural networks run
+
+1. `peltit_ai::catalog` holds the exact address, size and hash of every file. Nothing else can be downloaded, and nothing is until the user asks.
+2. The networks run in a second process, so a crash of a driver or of a library does not take the project down. A cancelled job ends that process.
+3. If the graphics card fails, the same work is done on the processor.
+
+## How the assistant works
+
+1. The window starts a thread with its own `Runner`. The thread sees the project and the settings through a snapshot that the window refreshes; it never changes them.
+2. `peltit_tools::Tools` holds all that an agent can do. The assistant and `peltit mcp` use the same tools with the same limits from the settings: folders, replacing, deleting, downloads, servers elsewhere. All are closed at first.
+3. A change of the graph goes to the window as a proposal. Accepted, it is one step of the history; if the project has changed meanwhile, it is refused.
+4. Tools of other MCP servers are asked about before each call, unless the user has allowed that tool for good.
+5. Keys lie in the keyring under the host they belong to, so a new address does not get the old key. What looks like a key or an e-mail address is taken out of messages to other computers. A key never travels over plain http to another computer.

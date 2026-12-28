@@ -10,6 +10,7 @@ use peltit_i18n::Localizer;
 use peltit_project::{Op, Project, RECIPE, Recipe, Slot};
 use peltit_ui_kit::Icon;
 use peltit_ui_kit::controls::{self, Button, DialogAnswer, Kind};
+use peltit_work::recipes::free;
 
 use crate::asset::{Ask, slot_key};
 use crate::journal::Level;
@@ -90,6 +91,13 @@ impl Default for Recipes {
     }
 }
 
+impl Recipes {
+    /// Something else may have written into the folder.
+    pub fn renew(&mut self) {
+        self.stale = true;
+    }
+}
+
 fn builtin() -> Vec<Entry> {
     let all = peltit_work::recipes::known().into_iter();
     all.map(|(key, recipe)| Entry {
@@ -97,31 +105,6 @@ fn builtin() -> Vec<Entry> {
         recipe,
     })
     .collect()
-}
-
-/// A name for a file that no other recipe has.
-fn free(folder: &Path, name: &str) -> PathBuf {
-    let plain: String = name
-        .chars()
-        .map(|c| {
-            if c.is_alphanumeric() || " -_".contains(c) {
-                c
-            } else {
-                '_'
-            }
-        })
-        .take(80)
-        .collect();
-    let plain = match plain.trim() {
-        "" => "recipe",
-        plain => plain,
-    };
-    let numbered = (2..).map(|i| format!("{plain} {i}"));
-    std::iter::once(plain.to_owned())
-        .chain(numbered)
-        .map(|n| folder.join(format!("{n}.{RECIPE}")))
-        .find(|f| !f.exists())
-        .unwrap_or_else(|| folder.join(format!("{plain}.{RECIPE}")))
 }
 
 impl Recipes {

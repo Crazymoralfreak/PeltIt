@@ -1,0 +1,27 @@
+[package]
+name = "peltit-mcp"
+description = "The Model Context Protocol: PeltIt as a server, and a client of other servers"
+version.workspace = true
+authors.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+peltit-ai = { path = "../peltit-ai" }
+peltit-secrets = { path = "../peltit-secrets" }
+peltit-settings = { path = "../peltit-settings" }
+peltit-system = { path = "../peltit-system" }
+peltit-tools = { path = "../peltit-tools" }
+peltit-update = { path = "../peltit-update" }
+base64 = "0.23.1"
+serde_json = "1"
+
+[dev-dependencies]
+peltit-work = { path = "../peltit-work" }
+tempfile = "3.27.0"

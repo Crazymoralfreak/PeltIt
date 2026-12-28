@@ -2,13 +2,17 @@
 
 //! The window of PeltIt: navigation, pages and what they share.
 
+mod ai_page;
 mod asset;
+mod assistant;
+mod assistant_setup;
 mod bake;
 mod bake_card;
 mod batch;
 mod brush;
 mod canvas;
 mod dress;
+mod enlarge_tool;
 mod export;
 mod export_dialog;
 mod flow;
@@ -60,6 +64,8 @@ enum Page {
     Pipeline,
     Batch,
     Recipes,
+    Assistant,
+    Ai,
     Journal,
     Help,
     Settings,
@@ -76,6 +82,8 @@ impl Page {
             Page::Pipeline => Icon::FLOW,
             Page::Batch => Icon::BATCH,
             Page::Recipes => Icon::RECIPE,
+            Page::Assistant => Icon::CHAT,
+            Page::Ai => Icon::MODEL,
             Page::Journal => Icon::LOG,
             Page::Help => Icon::HELP,
             Page::Settings => Icon::GEAR,
@@ -91,6 +99,8 @@ impl Page {
             Page::Pipeline => "page-pipeline",
             Page::Batch => "page-batch",
             Page::Recipes => "page-recipes",
+            Page::Assistant => "page-assistant",
+            Page::Ai => "page-ai",
             Page::Journal => "page-journal",
             Page::Help => "page-help",
             Page::Settings => "page-settings",
@@ -152,6 +162,9 @@ struct PeltItApp {
     /// The library of materials.
     shelf: shelf::Shelf,
     normals: Option<normal_tool::NormalTool>,
+    enlarge: Option<enlarge_tool::EnlargeTool>,
+    networks: ai_page::Networks,
+    assistant: assistant::Assistant,
     layouts: layout::Layouts,
     /// The layouts as last given to the saver.
     layouts_saved: String,
@@ -173,6 +186,14 @@ struct PeltItApp {
 
 impl PeltItApp {
     fn new(paths: Option<Paths>, settings: Settings, notice: Option<LoadNotice>) -> Self {
+        // Without a folder nothing is found, and nothing is downloaded.
+        let models = paths.as_ref().map(Paths::models_dir).unwrap_or_default();
+        let ai = Arc::new(peltit_ai::Ai::new(models));
+        let networks = ai_page::Networks::new(Arc::clone(&ai), paths.is_some());
+        let assistant = assistant::Assistant::new(&ai);
+        let mut asset = asset::Asset::default();
+        asset.bake.use_networks(&ai);
+        asset.bake.can_clean = networks.ready(peltit_ai::catalog::OIDN);
         Self {
             tr: Localizer::new(language_of(&settings)),
             saved: settings.clone(),
@@ -191,16 +212,19 @@ impl PeltItApp {
             report: None,
             updater: updates::Updater::new(),
             keeper: project::Keeper::default(),
-            asset: asset::Asset::default(),
+            asset,
             drag_out: Vec::new(),
             dragged_out: false,
             flow: flow::Flow::default(),
             pipeline: pipeline::Pipeline::default(),
-            runs: runs::Runs::default(),
+            runs: runs::Runs::new(ai),
             batch: batch::Batch::default(),
             recipes: recipes::Recipes::default(),
             shelf: shelf::Shelf::default(),
             normals: None,
+            enlarge: None,
+            networks,
+            assistant,
             layouts: layout::Layouts::default(),
             layouts_saved: String::new(),
             tour: None,
@@ -264,6 +288,10 @@ impl PeltItApp {
         self.tend_project(&ctx);
         self.tend_shelf(&ctx);
         self.tend_runs(&ctx);
+        self.tend_assistant();
+        if std::mem::take(&mut self.asset.to_ai) {
+            self.page = Page::Ai;
+        }
         self.navigation(ui);
         self.settle_pipeline(&ctx);
         match self.page {
@@ -271,6 +299,8 @@ impl PeltItApp {
             Page::Pipeline => self.pipeline_page(ui),
             Page::Batch => self.batch_page(ui),
             Page::Recipes => self.recipes_page(ui),
+            Page::Assistant => self.assistant_page(ui),
+            Page::Ai => self.ai_page(ui),
             Page::Journal => self.journal_page(ui),
             Page::Help => self.help_page(ui),
             Page::Settings => self.settings_page(ui),
@@ -286,6 +316,7 @@ impl PeltItApp {
         self.shelf_dialogs(&ctx);
         self.unpack_dialog(&ctx);
         self.normal_dialog(&ctx);
+        self.enlarge_dialog(&ctx);
         self.update_dialog(&ctx);
         self.tour_offer(&ctx);
         self.tour_overlay(&ctx);
@@ -330,6 +361,8 @@ impl PeltItApp {
                 self.nav(ui, Page::Pipeline);
                 self.nav(ui, Page::Batch);
                 self.nav(ui, Page::Recipes);
+                self.nav(ui, Page::Assistant);
+                self.nav(ui, Page::Ai);
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
                     self.nav(ui, Page::About);
                     self.nav(ui, Page::Settings);
@@ -348,6 +381,7 @@ impl PeltItApp {
             Page::Asset => tour::mark(&item, tour::Target::NavAsset),
             Page::Pipeline => tour::mark(&item, tour::Target::NavPipeline),
             Page::Recipes => tour::mark(&item, tour::Target::NavRecipes),
+            Page::Assistant => tour::mark(&item, tour::Target::NavAssistant),
             Page::Settings => tour::mark(&item, tour::Target::NavSettings),
             Page::Help => tour::mark(&item, tour::Target::NavHelp),
             _ => {}

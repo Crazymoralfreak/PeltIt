@@ -214,6 +214,9 @@ pub enum Ask {
     NormalMap,
     NormalDetail,
     NormalAs,
+    /// A texture to be made larger, and where to write it.
+    Enlarge,
+    EnlargeAs,
     /// An image for a node, or for a new one on the canvas.
     NodeImage(Option<u32>),
     /// An image for a channel of the picked material on the model.
@@ -230,6 +233,8 @@ pub enum Ask {
     /// Recipes for the library, and where to write one.
     RecipeFiles,
     RecipeAs,
+    /// A folder that is opened to the assistant.
+    AgentFolder,
     /// Where the asset goes for an engine.
     AssetFolder,
 }
@@ -238,6 +243,8 @@ pub struct Asset {
     pub history: History,
     /// The page of the batch was asked for.
     pub to_batch: bool,
+    /// The page of the neural networks was asked for.
+    pub to_ai: bool,
     /// Where the project is on the disk.
     pub file: Option<PathBuf>,
     models: [Option<Model>; 4],
@@ -263,6 +270,7 @@ impl Default for Asset {
         Self {
             history: History::default(),
             to_batch: false,
+            to_ai: false,
             file: None,
             models: [None, None, None, None],
             troubles: [None, None, None, None],
@@ -725,6 +733,13 @@ impl PeltItApp {
                         self.normal_picked(ctx, file, ask);
                     }
                 }
+                News::Picked(files, ask @ (Ask::Enlarge | Ask::EnlargeAs)) => {
+                    match files.into_iter().next() {
+                        Some(file) if ask == Ask::Enlarge => self.enlarge_picked(ctx, file),
+                        Some(file) => self.enlarge_save(ctx, file),
+                        None => {}
+                    }
+                }
                 News::Picked(files, Ask::SubstanceTool) => {
                     self.settings.substance = files.into_iter().next();
                 }
@@ -738,6 +753,9 @@ impl PeltItApp {
                 ) => self.batch_picked(ctx, files, ask),
                 News::Picked(files, ask @ (Ask::RecipeFiles | Ask::RecipeAs)) => {
                     self.recipe_picked(ctx, files, ask);
+                }
+                News::Picked(files, Ask::AgentFolder) => {
+                    files.into_iter().for_each(|f| self.agent_folder(f));
                 }
                 News::Picked(files, ask) => self.maps_picked(ctx, files, ask),
                 News::Unwrapped(job, result) => self.asset.uv_news(job, *result),
@@ -1002,11 +1020,13 @@ impl PeltItApp {
                 | Ask::StepFolder(_)
                 | Ask::MaterialFolder
                 | Ask::AssetFolder
+                | Ask::AgentFolder
         ) {
             let title = match ask {
                 Ask::MaterialFolder => self.tr.tr("shelf-import-folder"),
                 Ask::BatchAssets | Ask::BatchWatch => self.tr.tr("batch-models-folder"),
                 Ask::StepFolder(_) => self.tr.tr("batch-choose-folder"),
+                Ask::AgentFolder => self.tr.tr("access-add"),
                 _ => self.tr.tr("bake-folder"),
             };
             let folder = dialog.set_title(title).pick_folder();
@@ -1018,16 +1038,24 @@ impl PeltItApp {
             });
             return;
         }
-        if matches!(ask, Ask::MaterialAs | Ask::NormalAs | Ask::RecipeAs) {
+        if matches!(
+            ask,
+            Ask::MaterialAs | Ask::NormalAs | Ask::EnlargeAs | Ask::RecipeAs
+        ) {
             let dialog = if ask == Ask::RecipeAs {
                 dialog
                     .set_title(self.tr.tr("shelf-export"))
                     .set_file_name(self.recipe_name())
                     .add_filter("PeltIt", &[peltit_project::RECIPE])
-            } else if ask == Ask::NormalAs {
+            } else if matches!(ask, Ask::NormalAs | Ask::EnlargeAs) {
+                let name = if ask == Ask::NormalAs {
+                    self.normal_name()
+                } else {
+                    self.enlarge_name()
+                };
                 dialog
                     .set_title(self.tr.tr("normals-save"))
-                    .set_file_name(self.normal_name())
+                    .set_file_name(name)
                     .add_filter("PNG", &["png"])
             } else {
                 let name = self.shelf.picked_name(&self.tr).unwrap_or_default();
@@ -1052,6 +1080,7 @@ impl PeltItApp {
                 | Ask::DecalNormal
                 | Ask::Photo
                 | Ask::NormalMap
+                | Ask::Enlarge
                 | Ask::NormalDetail
                 | Ask::ChannelImage(_)
                 | Ask::NodeImage(_)

@@ -39,6 +39,16 @@ struct Cli {
 
 fn main() -> ExitCode {
     let started = Instant::now();
+    // The window starts the program once more for the neural networks.
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|a| a == peltit_worker::ARGUMENT)
+    {
+        return match peltit_worker::run() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(_) => ExitCode::FAILURE,
+        };
+    }
     // Also for the help and for what clap finds wrong.
     if std::env::args_os().len() > 1 {
         peltit_system::attach_console();

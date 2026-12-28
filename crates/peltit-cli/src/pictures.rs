@@ -5,7 +5,6 @@
 use std::path::{Path, PathBuf};
 
 use peltit_mesh::Format;
-use peltit_project::Source;
 use peltit_texture::{File, Holds, Image, pack as packing, photo};
 use peltit_work::files::{file_name, own_file};
 use serde_json::{Value, json};
@@ -248,7 +247,7 @@ pub(crate) fn info(files: &[PathBuf], json: bool, to: &mut Screen<'_>) -> bool {
     let mut well = true;
     for file in files {
         let about = if Format::of(file).is_some() {
-            model(file)
+            peltit_work::tell::model(file, &|| true)
         } else {
             Image::read(file)
                 .map(|i| json!({ "width": i.width, "height": i.height, "channels": i.channels }))
@@ -282,33 +281,4 @@ pub(crate) fn info(files: &[PathBuf], json: bool, to: &mut Screen<'_>) -> bool {
         to.say(json!({ "ok": well, "files": all }));
     }
     well
-}
-
-fn model(file: &Path) -> std::result::Result<Value, String> {
-    let source = Source {
-        path: file.to_owned(),
-        more: Vec::new(),
-        frame: Format::of(file).and_then(Format::guess),
-        repair: None,
-        reduce: None,
-    };
-    let scene = peltit_work::source::read_all(&source, &|| false).map_err(|e| e.to_string())?;
-    let parts = &scene.parts;
-    let findings: Vec<_> = parts.iter().flat_map(peltit_mesh::check).collect();
-    let serious = findings.iter().filter(|f| f.fault.serious()).count();
-    let points = parts.iter().flat_map(|p| p.points.iter().copied());
-    let low = points.clone().reduce(|a, b| a.min(b));
-    let high = points.reduce(|a, b| a.max(b));
-    let size = high.zip(low).map(|(h, l)| (h - l).to_array());
-    Ok(json!({
-        "parts": parts.len(),
-        "triangles": scene.triangles(),
-        "points": parts.iter().map(|p| p.points.len()).sum::<usize>(),
-        "size": size,
-        "uv": parts.iter().all(|p| p.uvs.len() == p.triangles.len()),
-        "materials": scene.materials,
-        "bones": scene.joints.len(),
-        "faults": findings.len(),
-        "serious": serious,
-    }))
 }

@@ -14,10 +14,13 @@ peltit info sword_low.fbx
 | `bake` | Bakes maps from a High-Poly to a Low-Poly |
 | `unwrap` | Makes a new UV |
 | `texture` | Makes PBR maps from photos |
+| `upscale` | Makes textures larger with a neural network |
+| `models` | Lists, downloads and removes neural networks |
 | `pack` | Packs maps into the channels of one file |
 | `export` | Writes models and textures for an engine |
 | `recipes` | Lists the recipes |
 | `info` | Shows what is in a file |
+| `mcp` | Serves the tools of PeltIt to programs with MCP |
 
 Useful options:
 

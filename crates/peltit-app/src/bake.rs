@@ -269,6 +269,8 @@ pub struct Bake {
     job: Option<Job>,
     next_job: u64,
     baker: Arc<Mutex<Baker>>,
+    /// The network that takes noise out is here.
+    pub can_clean: bool,
     pub trouble: Option<Trouble>,
     /// The level that is shown.
     pub level: usize,
@@ -293,6 +295,7 @@ impl Default for Bake {
             job: None,
             next_job: 0,
             baker: Arc::default(),
+            can_clean: false,
             trouble: None,
             level: 0,
             shown: Shown::Map(Key::Map(Map::Normal)),
@@ -344,6 +347,12 @@ impl Bake {
         if let Some(job) = self.job.take() {
             job.cancelled.store(true, Ordering::Relaxed);
         }
+    }
+
+    /// Lets the bake take noise out of maps.
+    pub fn use_networks(&mut self, ai: &Arc<peltit_ai::Ai>) {
+        let clean = peltit_work::enlarge::Clean(Arc::clone(ai));
+        self.baker = Arc::new(Mutex::new(Baker::new(Arc::new(clean))));
     }
 
     pub fn baker(&self) -> Arc<Mutex<Baker>> {
@@ -874,6 +883,8 @@ impl PeltItApp {
             | Ask::NormalMap
             | Ask::NormalDetail
             | Ask::NormalAs
+            | Ask::Enlarge
+            | Ask::EnlargeAs
             | Ask::MaterialAs
             | Ask::BatchFiles
             | Ask::BatchAssets
@@ -882,7 +893,8 @@ impl PeltItApp {
             | Ask::StepModel(_)
             | Ask::StepFolder(_)
             | Ask::RecipeFiles
-            | Ask::RecipeAs => {}
+            | Ask::RecipeAs
+            | Ask::AgentFolder => {}
         }
     }
 }

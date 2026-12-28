@@ -51,4 +51,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), ver
 - Recipes: pipelines without the user's files, ready ones for the engines and one's own in `.peltrecipe` files.
 - Command line: `bake`, `unwrap`, `texture`, `pack`, `export`, `run`, `recipes` and `info`, with `--json` and exit codes.
 - A guided tour of the pipeline and help articles on it and on the command line.
+- Textures made 2 or 4 times larger with the neural network Real-ESRGAN: in the window, by a node of the pipeline and with the command `upscale`. Normal maps and seamless textures stay right.
+- Intel Open Image Denoise takes the noise out of soft maps, so fewer rays are enough.
+- The page “Models and AI”: networks are downloaded only by a button, with the size, licence and source shown before, and the files are checked.
+- The assistant: answers about the project and the report, builds and runs a pipeline. It works with Ollama, LM Studio or any server that speaks the OpenAI protocol. Changes of the project are shown before they are made, and the user opens folders and risky actions to it.
+- MCP: other programs work with PeltIt through `peltit mcp`, and the assistant uses servers of others with a permission for each tool.
+- A guided tour of the assistant, and help articles on it and on the networks.
 - Installers, portable archives, SBOM and `latest.json` are built by the release workflow.

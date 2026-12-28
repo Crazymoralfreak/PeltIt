@@ -90,6 +90,14 @@ pub enum Event {
         count: String,
         reason: String,
     },
+    /// A neural network was downloaded.
+    Installed {
+        name: String,
+    },
+    NotInstalled {
+        name: String,
+        reason: String,
+    },
 }
 
 impl Event {
@@ -102,6 +110,7 @@ impl Event {
             | Event::WriteFailed { .. }
             | Event::BakeFailed { .. }
             | Event::RunFailed { .. }
+            | Event::NotInstalled { .. }
             | Event::ModelFailed { .. } => Level::Error,
             _ => Level::Info,
         }
@@ -130,6 +139,8 @@ impl Event {
             Event::MapsWritten { .. } => "journal-maps-written",
             Event::RunDone { .. } => "journal-run-done",
             Event::RunFailed { .. } => "journal-run-failed",
+            Event::Installed { .. } => "journal-installed",
+            Event::NotInstalled { .. } => "journal-not-installed",
         }
     }
 
@@ -154,6 +165,8 @@ impl Event {
             Event::MapsWritten { count, folder } => vec![("count", count), ("folder", folder)],
             Event::RunDone { count, seconds } => vec![("count", count), ("seconds", seconds)],
             Event::RunFailed { count, reason } => vec![("count", count), ("reason", reason)],
+            Event::Installed { name } => vec![("name", name)],
+            Event::NotInstalled { name, reason } => vec![("name", name), ("reason", reason)],
             Event::UpdateFailed { reason }
             | Event::BakeFailed { reason }
             | Event::WriteFailed { reason } => {

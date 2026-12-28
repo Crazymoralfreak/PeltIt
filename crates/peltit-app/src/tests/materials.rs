@@ -127,7 +127,7 @@ fn textures_from_a_folder_come_into_the_library() {
     let ctx = w.ctx.clone();
     w.state_mut().open_files(&ctx, vec![set]);
     until(&mut w, |a| a.shelf.dialog.is_some());
-    w.run();
+    settle(&mut w);
     w.get_by_label("Texture sets");
     w.get_by_label("Roughness");
     w.get_by_label("Add").click();
@@ -139,19 +139,19 @@ fn textures_from_a_folder_come_into_the_library() {
     assert!(material.graph.output(Channel::Roughness).is_some());
 
     // It gets a new name and is deleted after a question.
-    w.run();
+    settle(&mut w);
     w.get_by_label("Name, folder and tags").click();
-    w.run();
+    settle(&mut w);
     let dialog = &w.state().shelf.dialog;
     assert!(matches!(dialog, Some(shelf_dialogs::Dialog::Edit(_))));
     w.get_by_label("Cancel").click();
-    w.run();
+    settle(&mut w);
     w.get_by_label("Delete").click();
-    w.run();
+    settle(&mut w);
     w.get_by_label("Delete the material?");
     let delete = w.get_all_by_label("Delete").last().unwrap();
     delete.click();
-    w.run();
+    settle(&mut w);
     assert!(w.state().shelf.picked_item().is_none());
     let left = w.state().shelf.library.clone().unwrap().list();
     assert!(left.is_empty(), "{left:?}");

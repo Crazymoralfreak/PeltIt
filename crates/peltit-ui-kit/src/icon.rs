@@ -29,6 +29,7 @@ icons! {
     FLOW false "M3 5h6v5H3zM15 14h6v5h-6zM9 7.5h3.5v9H15";
     BATCH false "M4 8h12v12H4zM8 8V4h12v12h-4";
     RECIPE false "M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6";
+    SEND false "M20 4L4 11.500l6 2.500 2.500 6zM20 4L10 14";
     CHAT false "M4 5h16v11H10l-4 4v-4H4z";
     MODEL false "M7 7h10v10H7zM10 3v4M14 3v4M10 17v4M14 17v4M3 10h4M3 14h4M17 10h4M17 14h4";
     LOG false "M5 6h14M5 12h14M5 18h9";

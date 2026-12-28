@@ -149,6 +149,13 @@ pub enum News {
     Recipes(Recipes),
     /// A recipe was written: its name, and whether it is one of the library.
     Kept(Result<(String, bool), String>),
+    /// A network was downloaded, or it was not.
+    Installed(&'static str, Result<(), peltit_ai::Fault>),
+    Removed(Result<(), peltit_ai::Fault>),
+    Enlarged(crate::enlarge_tool::Told),
+    /// What an answer of the assistant has to say, by its number.
+    Chat(u64, crate::assistant::Told),
+    Setup(crate::assistant_setup::SetupNews),
 }
 
 pub struct Runs {
@@ -165,10 +172,10 @@ pub struct Runs {
     pub news: (Sender<News>, Receiver<News>),
 }
 
-impl Default for Runs {
-    fn default() -> Self {
+impl Runs {
+    pub fn new(ai: Arc<peltit_ai::Ai>) -> Self {
         Self {
-            runner: Arc::default(),
+            runner: Arc::new(Mutex::new(Runner::new(ai))),
             canvas: None,
             batch: None,
             last: 0,
@@ -349,6 +356,7 @@ pub fn fact_text(fact: &Fact, tr: &Localizer) -> String {
         Fact::Levels(_) => tr.tr_args("run-levels", &count),
         Fact::Files(_) => tr.tr_args("run-files", &count),
         Fact::Materials(_) => tr.tr_args("run-materials", &count),
+        Fact::Side(side) => format!("{side} × {side}"),
         Fact::Good(share, times) => {
             let text = tr.tr_args("bake-good", &[("share", &format!("{share:.1}"))]);
             if *times > 1 {
@@ -381,6 +389,7 @@ pub fn fault_text(fault: &Fault, tr: &Localizer) -> String {
         Fault::NoFolder => tr.tr("run-no-folder"),
         Fault::Network(file) => tr.tr_args("run-network", &[("file", file)]),
         Fault::Exists(file) => tr.tr_args("run-exists", &[("file", file)]),
+        Fault::Missing(id) => crate::ai_page::missing_text(id, tr),
         Fault::Own(file) => tr.tr_args("bake-write-own", &[("file", file)]),
         Fault::Other(reason) => tr.tr_args("bake-error-other", &[("reason", reason)]),
     }
@@ -429,6 +438,11 @@ impl PeltItApp {
                 News::Listed(tasks) => self.batch.add(tasks),
                 News::Recipes(list) => self.recipes.listed(list),
                 News::Kept(result) => self.recipe_kept(ctx, result),
+                News::Installed(id, done) => self.installed(id, done),
+                News::Removed(done) => self.removed(done),
+                News::Enlarged(told) => self.enlarge_told(ctx, told),
+                News::Chat(number, told) => self.chat_told(number, told),
+                News::Setup(news) => self.take_setup(ctx, news),
             }
         }
         self.tend_batch(ctx);

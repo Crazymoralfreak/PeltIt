@@ -224,6 +224,8 @@ pub struct Settings {
     pub paint: Paint,
     /// Only the processor.
     pub cpu: bool,
+    /// The noise of soft maps is taken out by a neural network.
+    pub denoise: bool,
 }
 
 impl Default for Settings {
@@ -254,6 +256,7 @@ impl Default for Settings {
             vertex: None,
             paint: Paint::default(),
             cpu: false,
+            denoise: false,
         }
     }
 }
@@ -316,7 +319,8 @@ impl Settings {
 
     /// Whether `map` is made alike by both, given the same rays.
     pub(crate) fn same_map(&self, other: &Self, map: Map) -> bool {
-        let soft = (self.rays, self.adaptive) == (other.rays, other.adaptive);
+        let soft =
+            (self.rays, self.adaptive, self.denoise) == (other.rays, other.adaptive, other.denoise);
         match map {
             Map::Normal => self.flip_y == other.flip_y,
             Map::Ao => soft && self.ao_reach == other.ao_reach && self.ao_alone == other.ao_alone,

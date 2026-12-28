@@ -434,6 +434,7 @@ impl Shelf {
                     ),
                     (Icon::IMAGE, tr.tr("shelf-import-photo"), Ask::Photo),
                     (Icon::IMAGE, tr.tr("normals-title"), Ask::NormalMap),
+                    (Icon::MODEL, tr.tr("enlarge-open"), Ask::Enlarge),
                 ] {
                     if controls::menu_action(ui, icon, &name, "").clicked() {
                         asset.ask = Some(ask);

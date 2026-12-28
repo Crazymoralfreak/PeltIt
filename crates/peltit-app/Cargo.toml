@@ -23,19 +23,23 @@ glam = "0.34.4"
 jiff = "1.1.1"
 flate2 = "1.2.0"
 memory-stats = "1.2.0"
+peltit-ai = { path = "../peltit-ai" }
 peltit-bake = { path = "../peltit-bake" }
 peltit-engines = { path = "../peltit-engines" }
 peltit-i18n = { path = "../peltit-i18n" }
 peltit-graph = { path = "../peltit-graph" }
 peltit-help = { path = "../peltit-help" }
+peltit-mcp = { path = "../peltit-mcp" }
 peltit-material = { path = "../peltit-material" }
 peltit-mesh = { path = "../peltit-mesh" }
 peltit-project = { path = "../peltit-project" }
 peltit-redact = { path = "../peltit-redact" }
 peltit-render = { path = "../peltit-render" }
+peltit-secrets = { path = "../peltit-secrets" }
 peltit-settings = { path = "../peltit-settings" }
 peltit-system = { path = "../peltit-system" }
 peltit-texture = { path = "../peltit-texture" }
+peltit-tools = { path = "../peltit-tools" }
 peltit-update = { path = "../peltit-update" }
 peltit-ui-kit = { path = "../peltit-ui-kit" }
 peltit-uv = { path = "../peltit-uv" }
@@ -45,6 +49,7 @@ rayon = "1.12.0"
 rfd = "0.18.0"
 # Not JSON: a layout holds infinite numbers.
 ron = "0.12.3"
+serde_json = "1"
 serde = { version = "1.0.230", features = ["derive"] }
 zip = { version = "9.10.1", default-features = false, features = ["deflate"] }
 

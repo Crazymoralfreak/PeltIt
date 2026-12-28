@@ -11,8 +11,10 @@ use peltit_project::Slot;
 
 use super::*;
 
+mod assistant;
 mod export;
 mod materials;
+mod networks;
 
 /// The whole window without a real one. Nothing is read from or written to
 /// the settings of the computer the tests run on.

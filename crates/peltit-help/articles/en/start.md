@@ -2,7 +2,7 @@
 
 PeltIt takes a game asset from the model to the engine: unwrapping, baking, textures and export in one window.
 
-This is an early build. Models, UV, baking, materials, textures, export to engines, the pipeline, batches and the command line work already. AI features come next.
+This is an early build. Models, UV, baking, materials, textures, export to engines, the pipeline, batches, the command line, neural networks and the assistant work already. Painting on the model comes next.
 
 ## Your first asset
 

@@ -168,6 +168,8 @@ pub fn verify(public_key: &str, data: &[u8], signature: &str) -> Result<(), Upda
         .map_err(|_| UpdateError::BadSignature)
 }
 
+pub use ureq;
+
 /// Fetching over HTTPS; a trait so tests run without a network.
 pub trait Fetch {
     fn fetch(&self, url: &str, limit: u64) -> Result<Vec<u8>, UpdateError>;
@@ -178,25 +180,30 @@ pub struct HttpFetch {
     agent: ureq::Agent,
 }
 
+/// The settings of all connections of PeltIt. `whole`: how long one may
+/// take from its beginning to its end.
+pub fn agent(whole: Option<Duration>) -> ureq::Agent {
+    let config = ureq::Agent::config_builder()
+        .timeout_connect(Some(Duration::from_secs(10)))
+        .timeout_global(whole)
+        .user_agent(concat!("PeltIt/", env!("CARGO_PKG_VERSION")));
+    #[cfg(windows)]
+    let config = {
+        use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
+        config.tls_config(
+            TlsConfig::builder()
+                .provider(TlsProvider::NativeTls)
+                .root_certs(RootCerts::PlatformVerifier)
+                .build(),
+        )
+    };
+    config.build().into()
+}
+
 impl Default for HttpFetch {
     fn default() -> Self {
-        let config = ureq::Agent::config_builder()
-            .timeout_connect(Some(Duration::from_secs(10)))
-            .timeout_global(Some(Duration::from_secs(600)))
-            .user_agent(concat!("PeltIt/", env!("CARGO_PKG_VERSION")));
-        #[cfg(windows)]
-        let config = {
-            use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
-            config.tls_config(
-                TlsConfig::builder()
-                    .provider(TlsProvider::NativeTls)
-                    .root_certs(RootCerts::PlatformVerifier)
-                    .build(),
-            )
-        };
-        let config = config.build();
         Self {
-            agent: config.into(),
+            agent: agent(Some(Duration::from_secs(600))),
         }
     }
 }

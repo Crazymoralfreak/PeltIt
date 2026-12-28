@@ -22,4 +22,7 @@ Manual checks before the release, on top of CI. Each stage of [docs/PLAN.md](doc
 - [ ] On the pipeline page nodes are dragged from the list, joined, framed and run with the mouse only; the wheel zooms to the pointer.
 - [ ] A model saved by Blender into the watched folder is baked by itself; an idle watch takes no processor time.
 - [ ] `peltit info` and `peltit run` print into PowerShell, cmd and a pipe with the released program; Ctrl+C ends `--watch`.
+- [ ] Every network is downloaded, used and removed on Windows, macOS and Linux; a cut connection leaves nothing half done.
+- [ ] The assistant answers through Ollama and LM Studio, proposes a change and runs a pipeline; Stop ends it at once.
+- [ ] Claude Desktop works with the released program through `peltit mcp`, only in the opened folders.
 - [ ] With a broken graphics driver the window opens with software rendering.

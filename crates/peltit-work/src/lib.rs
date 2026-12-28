@@ -5,9 +5,12 @@
 
 pub mod bake;
 pub mod dress;
+pub mod enlarge;
 pub mod files;
+pub mod plan;
 pub mod recipes;
 pub mod run;
 pub mod ship;
 pub mod source;
+pub mod tell;
 pub mod watch;

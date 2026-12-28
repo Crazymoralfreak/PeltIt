@@ -97,6 +97,16 @@ fn inside(path: &Path, folder: &Path) -> Option<PathBuf> {
     names.map(|n| PathBuf::from(n.join("/")))
 }
 
+/// All files and folders that the project names, read or written.
+pub fn paths(project: &Project) -> Vec<PathBuf> {
+    let found = std::cell::RefCell::new(Vec::new());
+    repath(&mut project.clone(), |p| {
+        found.borrow_mut().push(p.to_owned());
+        p.to_owned()
+    });
+    found.into_inner()
+}
+
 /// The bytes of a project file for `folder`. `home` marks a copy made for a
 /// crash.
 pub fn write(

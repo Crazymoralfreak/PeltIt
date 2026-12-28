@@ -10,8 +10,10 @@
 //!   desktops report nothing and the program keeps its own choice.
 
 mod console;
+mod search;
 
 pub use console::attach_console;
+pub use search::with_search_path;
 
 /// An sRGB colour without alpha.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
