@@ -1,0 +1,40 @@
+# Performance and size budgets of PeltIt (MY-82, rule 22).
+# `enforced = false` means nothing measures the number yet: it is a target,
+# not a claim. The job that starts measuring it switches it on.
+
+regression_pct = 10
+
+[budget.cold_start]
+description = "From process start to the first ready screen"
+limit_ms = 1000
+enforced = false
+
+[budget.frame_time_p99]
+description = "99th percentile frame time of the window and the viewport"
+limit_ms = 16.7
+enforced = false
+
+[budget.idle_wakeups]
+description = "Repaints per minute with the window open and no input"
+limit = 0
+enforced = false
+
+[budget.binary_size]
+description = "Release executable, without downloaded models"
+limit_mb = 25
+enforced = false
+
+[budget.bake_normal_gpu]
+description = "Normal map, 5M to 50k triangles, 4K, on the GPU"
+limit_ms = 5000
+enforced = false
+
+[budget.bake_normal_cpu]
+description = "Normal map, 5M to 50k triangles, 4K, on the CPU"
+limit_ms = 15000
+enforced = false
+
+[budget.unwrap]
+description = "Automatic unwrap of 100k triangles"
+limit_ms = 2000
+enforced = false

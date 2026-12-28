@@ -1,0 +1,17 @@
+/target/
+/dist/
+/fuzz/target/
+/fuzz/corpus/
+/fuzz/artifacts/
+
+# Signing keys never belong in the repository
+*.key
+.env
+.env.*
+
+.vscode/
+.idea/
+.cursor/
+.claude/
+Thumbs.db
+.DS_Store
