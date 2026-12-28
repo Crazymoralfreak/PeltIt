@@ -9,6 +9,7 @@
 mod check;
 mod gltf_file;
 mod repair;
+mod simplify;
 mod stl;
 mod ufbx_file;
 pub mod write;
@@ -19,6 +20,7 @@ use glam::{Mat4, Vec2, Vec3};
 
 pub use check::{Fault, Finding, check};
 pub use repair::{Repair, Repaired, repair};
+pub use simplify::{Keep, simplify};
 
 /// Everything read from one file.
 #[derive(Clone, Debug, Default, PartialEq)]

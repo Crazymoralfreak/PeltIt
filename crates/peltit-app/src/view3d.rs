@@ -2,17 +2,22 @@
 
 //! The panel with the model: turning, moving, picking and what is shown.
 
+use std::sync::Arc;
+
 use eframe::egui::{self, Rect, Sense, Ui, vec2};
 use eframe::egui_wgpu::{RenderState, wgpu};
 use glam::{DVec2, Vec3};
 use peltit_i18n::Localizer;
 use peltit_mesh::Fault;
+use peltit_project::Slot;
 use peltit_render::{Camera, Line, Look, Shading, StandardView, Surface, View, Viewport, pick};
 use peltit_ui_kit::controls::{self, Button};
 use peltit_ui_kit::{Icon, Palette};
 
 use crate::asset::Asset;
+use crate::bake::{Picture, Shown};
 use crate::unwrap::{Place, Unwrapped, Uv};
+use crate::{brush, maps_view};
 
 struct Gpu {
     viewport: Viewport,
@@ -21,6 +26,8 @@ struct Gpu {
     marked: Option<(u64, Fault)>,
     /// The seams and the edge under the pointer on the card.
     lines: Option<Drawn>,
+    /// The map on the card.
+    skin: Option<Arc<Picture>>,
     texture: Option<egui::TextureId>,
     /// The model does not fit into one buffer of the card.
     too_large: bool,
@@ -35,7 +42,7 @@ pub struct Picked {
 pub struct View3d {
     pub render: Option<RenderState>,
     gpu: Option<Gpu>,
-    camera: Camera,
+    pub camera: Camera,
     pub shading: Shading,
     pub wires: bool,
     /// Show the whole model in the next frame, when the size is known.
@@ -50,6 +57,7 @@ fn shading_key(shading: Shading) -> &'static str {
         Shading::Normals => "view-normals",
         Shading::Checker => "view-checker",
         Shading::Facing => "view-facing",
+        Shading::Skin => "view-skin",
     }
 }
 
@@ -109,6 +117,7 @@ impl View3d {
             model: None,
             marked: None,
             lines: None,
+            skin: None,
             texture: None,
             too_large: false,
         });
@@ -121,6 +130,15 @@ impl View3d {
             gpu.model = number;
             gpu.marked = None;
             gpu.lines = None;
+        }
+        // The old map stays until the new one is ready.
+        if let Some(skin) = asset.skin
+            && !gpu.skin.as_ref().is_some_and(|s| Arc::ptr_eq(s, skin))
+        {
+            gpu.viewport.set_skin(device, queue, Some(&skin.skin));
+            gpu.skin = Some(Arc::clone(skin));
+        } else if asset.skin.is_none() && gpu.skin.take().is_some() {
+            gpu.viewport.set_skin(device, queue, None);
         }
         let marked = number.zip(self.marked);
         if gpu.marked != marked {
@@ -191,6 +209,9 @@ impl View3d {
         egui::Popup::menu(&shading).show(|ui| {
             ui.set_width(200.0);
             for s in Shading::ALL {
+                if s == Shading::Skin && !asset.baked {
+                    continue;
+                }
                 if controls::menu_item(ui, &tr.tr(shading_key(s)), self.shading == s).clicked() {
                     self.shading = s;
                 }
@@ -232,6 +253,21 @@ struct AssetView<'a> {
     model: Option<&'a crate::asset::Model>,
     /// While the seams are shown and edited.
     cutting: Option<&'a Uv>,
+    skin: Option<&'a Arc<Picture>>,
+    /// There are maps to put on it.
+    baked: bool,
+}
+
+impl<'a> AssetView<'a> {
+    fn new(asset: &'a Asset, cutting: bool) -> Self {
+        let baked = asset.shown == Slot::Low && asset.fitting().is_some();
+        Self {
+            model: asset.visible(),
+            cutting: cutting.then_some(&asset.uv),
+            skin: asset.bake.picture.as_ref().filter(|_| baked),
+            baked,
+        }
+    }
 }
 
 /// The seams and the edge under the pointer as lines on the model.
@@ -290,20 +326,61 @@ fn cut_seams(
     asset.cut(number, &edges, on);
 }
 
+/// What a button for the maps asked for.
+enum MapTool {
+    Heat,
+    Brush,
+    Level(usize),
+}
+
+/// The buttons that are there once there are maps.
+fn map_tools(ui: &mut Ui, asset: &Asset, shading: Shading, tr: &Localizer) -> Option<MapTool> {
+    let mut out = None;
+    let heat = shading == Shading::Skin && asset.bake.shown == Shown::Heat;
+    let button = controls::icon_button(ui, Icon::HEAT, &tr.tr("view-heat"), heat);
+    crate::tour::mark(&button, crate::tour::Target::Heat);
+    if button.clicked() {
+        out = Some(MapTool::Heat);
+    }
+    if asset.bake.level == 0 {
+        let on = asset.bake.brush.is_some();
+        let button = controls::icon_button(ui, Icon::BRUSH, &tr.tr("view-brush"), on);
+        crate::tour::mark(&button, crate::tour::Target::Brush);
+        if button.clicked() {
+            out = Some(MapTool::Brush);
+        }
+    }
+    let count = asset.fitting().map_or(1, |d| d.levels.len());
+    if count > 1 {
+        let name = |i: usize| format!("LOD{i}");
+        let button = ui.add(Button::new(name(asset.bake.level)).icon(Icon::LOD));
+        egui::Popup::menu(&button).show(|ui| {
+            ui.set_width(120.0);
+            for i in 0..count {
+                if controls::menu_item(ui, &name(i), i == asset.bake.level).clicked() {
+                    out = Some(MapTool::Level(i));
+                }
+            }
+        });
+    }
+    out
+}
+
 /// The whole panel; only drawn while there is a model.
 pub fn show(ui: &mut Ui, asset: &mut Asset, tr: &Localizer) {
     // Taken out for the frame, so the models can be read beside it.
     let mut view = std::mem::take(&mut asset.view);
-    let layered = asset.shown == peltit_project::Slot::Low
+    let layered = asset.shown == Slot::Low
         && asset.uv.done.is_some()
+        && asset.bake.level == 0
         && asset.proposal.is_none();
-    let model = AssetView {
-        model: asset.visible(),
-        cutting: None,
-    };
+    // `view` was taken, and what is seen depends on its shading.
+    asset.view.shading = view.shading;
+    let model = AssetView::new(asset, false);
     let p = controls::palette(ui);
     let rect = ui.available_rect_before_wrap();
     let response = ui.interact(rect, ui.scope_id().with("view"), Sense::click_and_drag());
+    crate::tour::mark(&response, crate::tour::Target::View);
     response
         .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Canvas, true, tr.tr("panel-view")));
     view.navigate(ui, &response, rect);
@@ -316,9 +393,12 @@ pub fn show(ui: &mut Ui, asset: &mut Asset, tr: &Localizer) {
         view.frame(&m.surface, rect);
         view.fit = false;
     }
-    let cutting = layered && asset.uv.cutting;
+    let brushing = asset.bake.brush.is_some() && asset.bake.level == 0 && model.baked;
+    let cutting = layered && asset.uv.cutting && !brushing;
     let mut under = None;
-    let pointer = if cutting && !response.dragged() {
+    let pointer = if brushing && !ui.input(|i| i.modifiers.alt) {
+        response.interact_pointer_pos().or(response.hover_pos())
+    } else if cutting && !response.dragged() {
         response.hover_pos()
     } else {
         response
@@ -337,7 +417,7 @@ pub fn show(ui: &mut Ui, asset: &mut Asset, tr: &Localizer) {
             let at = (from + along * h.distance).as_vec3();
             (h.part, h.triangle, at)
         });
-        if response.clicked() {
+        if response.clicked() && !brushing {
             view.picked = hit.and_then(|hit| {
                 let part = m.scene.parts.get(hit.part)?;
                 Some(Picked {
@@ -350,13 +430,19 @@ pub fn show(ui: &mut Ui, asset: &mut Asset, tr: &Localizer) {
     if cutting {
         cut_seams(ui, &response, asset, under);
     }
-    let model = AssetView {
-        model: asset.visible(),
-        cutting: cutting.then_some(&asset.uv),
-    };
+    if brushing {
+        brush::work(ui, &response, asset, under);
+    }
+    let model = AssetView::new(asset, cutting);
     view.paint(ui, rect, &model, &p);
+    if brushing {
+        let at = response.interact_pointer_pos().or(response.hover_pos());
+        let at = at.zip(under.map(|u| u.2));
+        brush::paint(ui, rect, asset, &view.camera, at, &p);
+    }
 
     let mut switch = false;
+    let mut maps = None;
     let bar = Rect::from_min_size(rect.min + vec2(10.0, 10.0), vec2(rect.width() - 20.0, 32.0));
     ui.scope_builder(egui::UiBuilder::new().max_rect(bar), |ui| {
         ui.horizontal(|ui| {
@@ -366,11 +452,42 @@ pub fn show(ui: &mut Ui, asset: &mut Asset, tr: &Localizer) {
                 crate::tour::mark(&seams, crate::tour::Target::Seams);
                 switch = seams.clicked();
             }
+            if model.baked {
+                maps = map_tools(ui, asset, view.shading, tr);
+            }
         });
     });
+    match maps {
+        Some(MapTool::Heat) => {
+            let on = view.shading == Shading::Skin && asset.bake.shown == Shown::Heat;
+            if on {
+                view.shading = Shading::Plain;
+            } else {
+                asset.bake.shown = Shown::Heat;
+                view.shading = Shading::Skin;
+            }
+        }
+        Some(MapTool::Brush) if asset.bake.brush.take().is_none() => {
+            asset.bake.brush = Some(brush::Brush::default());
+            asset.uv.cutting = false;
+            asset.bake.shown = Shown::Heat;
+            view.shading = Shading::Skin;
+        }
+        Some(MapTool::Level(level)) => asset.bake.level = level,
+        _ => {}
+    }
+    if brushing && asset.bake.brush.is_some() {
+        let at = rect.min + vec2(10.0, 50.0);
+        let bar = Rect::from_min_size(at, vec2(rect.width() - 20.0, 32.0));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(bar), |ui| {
+            ui.horizontal(|ui| brush::tools(ui, asset, tr));
+        });
+    }
     let too_large = view.gpu.as_ref().is_some_and(|g| g.too_large);
     let line = if too_large {
         Some(tr.tr("view-too-large"))
+    } else if brushing {
+        Some(tr.tr("brush-hint"))
     } else if cutting {
         Some(tr.tr("view-seams-hint"))
     } else {
@@ -390,6 +507,14 @@ pub fn show(ui: &mut Ui, asset: &mut Asset, tr: &Localizer) {
     ui.scope_builder(egui::UiBuilder::new().max_rect(foot), |ui| {
         controls::badge(ui, &line, if too_large { p.warning } else { p.text_muted });
     });
+    let heat = view.shading == Shading::Skin && asset.bake.shown == Shown::Heat;
+    if heat && asset.shown == Slot::Low && asset.fitting().is_some() {
+        let at = egui::pos2(rect.left() + 10.0, rect.bottom() - 132.0);
+        let room = Rect::from_min_size(at, vec2(240.0, 80.0));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| {
+            maps_view::legend(ui, asset, tr);
+        });
+    }
     if view.fit {
         ui.ctx().request_repaint();
     }

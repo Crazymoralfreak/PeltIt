@@ -343,6 +343,38 @@ pub fn toggle(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+/// A section of a card that opens and closes; closed at first.
+pub fn fold(ui: &mut Ui, title: &str, body: impl FnOnce(&mut Ui)) {
+    use egui::collapsing_header::CollapsingState;
+    let p = palette(ui);
+    let id = ui.scope_id().with(title);
+    let mut state = CollapsingState::load_with_default_open(ui.ctx(), id, false);
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
+    if response.clicked() {
+        state.toggle(ui);
+    }
+    let (enabled, open) = (ui.is_enabled(), state.is_open());
+    response.widget_info(|| WidgetInfo::selected(Role::DisclosureTriangle, enabled, open, title));
+    if ui.is_rect_visible(rect) {
+        let t = hover(ui, &response);
+        let icon = if open { Icon::DOWN } else { Icon::RIGHT };
+        let at = egui::pos2(rect.left() + 8.0, rect.center().y);
+        let ink = p.text_muted.lerp_to_gamma(p.text, t);
+        icon.paint(
+            ui.painter(),
+            Rect::from_center_size(at, vec2(18.0, 18.0)),
+            ink,
+        );
+        let text = short(ui, title, strong(ui, 13.0), p.text, rect.width() - 24.0);
+        let y = rect.center().y - text.size().y / 2.0;
+        ui.painter()
+            .galley(egui::pos2(rect.left() + 24.0, y), text, p.text);
+        focus_ring(ui, &p, rect, 6, &response);
+    }
+    response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    state.show_body_unindented(ui, body);
+}
+
 /// A short word on a tinted pill: a state or a count.
 pub fn badge(ui: &mut Ui, text: &str, tone: Color32) -> Response {
     let p = palette(ui);

@@ -21,6 +21,7 @@ egui_dock = { version = "0.23.0", features = ["serde"] }
 glam = "0.34.4"
 jiff = "1.1.1"
 memory-stats = "1.2.0"
+peltit-bake = { path = "../peltit-bake" }
 peltit-i18n = { path = "../peltit-i18n" }
 peltit-help = { path = "../peltit-help" }
 peltit-mesh = { path = "../peltit-mesh" }
@@ -29,6 +30,7 @@ peltit-redact = { path = "../peltit-redact" }
 peltit-render = { path = "../peltit-render" }
 peltit-settings = { path = "../peltit-settings" }
 peltit-system = { path = "../peltit-system" }
+peltit-texture = { path = "../peltit-texture" }
 peltit-update = { path = "../peltit-update" }
 peltit-ui-kit = { path = "../peltit-ui-kit" }
 peltit-uv = { path = "../peltit-uv" }

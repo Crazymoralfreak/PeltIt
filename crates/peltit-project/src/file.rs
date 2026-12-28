@@ -41,13 +41,25 @@ pub struct Loaded {
     pub home: Option<PathBuf>,
 }
 
-/// Rewrites the paths of the models.
+/// Rewrites the paths of the models and images.
 fn repath(project: &mut Project, change: impl Fn(&Path) -> PathBuf) {
     for node in &mut project.nodes {
-        if let Op::Model { path, more, .. } = &mut node.op {
-            for p in std::iter::once(path).chain(more) {
-                *p = change(p);
+        match &mut node.op {
+            Op::Model { path, more, .. } => {
+                for p in std::iter::once(path).chain(more) {
+                    *p = change(p);
+                }
             }
+            Op::Bake { how } => {
+                let images = how.transfers.iter_mut().map(|t| &mut t.path);
+                for p in images
+                    .chain(&mut how.decal.color)
+                    .chain(&mut how.decal.normal)
+                {
+                    *p = change(p);
+                }
+            }
+            _ => {}
         }
     }
 }

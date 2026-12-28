@@ -13,7 +13,7 @@ use peltit_ui_kit::{Icon, Palette};
 use serde::{Deserialize, Serialize};
 
 use crate::asset::Asset;
-use crate::{PeltItApp, parameters, tour, uv_view, view3d};
+use crate::{PeltItApp, maps_view, parameters, tour, uv_view, view3d};
 
 /// A panel of the asset page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -219,6 +219,9 @@ impl TabViewer for Viewer<'_> {
             }
             Panel::Uv if uv_view::ready(self.asset) => {
                 return uv_view::show(ui, self.asset, self.tr);
+            }
+            Panel::Maps if self.asset.bake.done.is_some() => {
+                return maps_view::show(ui, self.asset, self.tr);
             }
             Panel::Parameters if started => return parameters::show(ui, self.asset, self.tr),
             _ => {}

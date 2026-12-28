@@ -40,7 +40,9 @@ icons! {
     CHECK false "M5 12.5l4.5 4.5L19 7.5";
     CLOSE false "M6 6l12 12M18 6L6 18";
     PLUS false "M12 5v14M5 12h14";
+    MINUS false "M5 12h14";
     DOWN false "M7 10l5 5 5-5";
+    RIGHT false "M10 7l5 5-5 5";
     SEARCH false "M10.5 4a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13zM15.5 15.5L20 20";
     BAKE false "M12 3c1 4 5 5 5 10a5 5 0 0 1-10 0c0-2 1-3 2-4 .3 1.500 1 2 1.600 2C10.500 8 11 5 12 3z";
     DRAFT false "M13 3L5 14h6l-1 7 8-11h-6z";

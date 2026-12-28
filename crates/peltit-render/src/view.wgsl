@@ -26,8 +26,13 @@ struct View {
     marked: vec4f,
     seam: vec4f,
     pointed: vec4f,
+    // x: how the skin is shown, see `Coat`; y: its tiles; z: 1 if its green
+    // looks down.
+    skin: vec4f,
 }
 @group(0) @binding(0) var<uniform> view: View;
+@group(0) @binding(1) var skin: texture_2d_array<f32>;
+@group(0) @binding(2) var smooth_: sampler;
 
 struct Screen {
     @builtin(position) position: vec4f,
@@ -101,17 +106,31 @@ struct Point {
     @location(2) from_eye: vec3f,
     // Above zero: the normal is that of the triangle.
     @location(3) flat_: f32,
+    @location(4) tangent: vec4f,
+}
+
+// A direction from its octahedral form.
+fn unfold(packed: vec2f) -> vec3f {
+    let n = vec3f(packed, 1.0 - abs(packed.x) - abs(packed.y));
+    if n.z < 0.0 {
+        return vec3f((1.0 - abs(n.yx)) * select(vec2f(-1.0), vec2f(1.0), n.xy >= vec2f(0.0)), n.z);
+    }
+    return n;
 }
 
 @vertex
-fn vs_mesh(@location(0) position: vec3f, @location(1) packed: vec2f, @location(2) uv: vec2f) -> Point {
-    var n = vec3f(packed, 1.0 - abs(packed.x) - abs(packed.y));
-    if n.z < 0.0 {
-        n = vec3f((1.0 - abs(n.yx)) * select(vec2f(-1.0), vec2f(1.0), n.xy >= vec2f(0.0)), n.z);
-    }
+fn vs_mesh(
+    @location(0) position: vec3f,
+    @location(1) packed: vec2f,
+    @location(2) uv: vec2f,
+    @location(3) along: vec2f,
+) -> Point {
+    let n = unfold(packed);
+    let odd = (i32(round(along.y * 32767.0)) & 1) == 1;
+    let tangent = vec4f(normalize(unfold(along)), select(1.0, -1.0, odd));
     let p = position - view.eye.xyz;
     let flat_ = select(0.0, 1.0, max(packed.x, packed.y) < -0.99998);
-    return Point(view.clip * vec4f(p, 1.0), normalize(n), uv, p, flat_);
+    return Point(view.clip * vec4f(p, 1.0), normalize(n), uv, p, flat_, tangent);
 }
 
 fn normal_of(in: Point, front: bool) -> vec3f {
@@ -138,9 +157,28 @@ fn checker(uv: vec2f) -> vec3f {
     return mix(vec3f(0.12) + hue * 0.18, vec3f(0.5) + hue * 0.4, odd);
 }
 
+// The skin at `uv`; no alpha where there is no tile.
+fn skin_at(uv: vec2f, dx: vec2f, dy: vec2f) -> vec4f {
+    let cell = floor(uv);
+    var tile = i32(cell.x) - i32(cell.y) * 10;
+    if view.skin.y < 1.5 {
+        // An island may touch the very edge of the only tile.
+        tile = 0;
+    } else if cell.x < 0.0 || cell.x > 9.0 || tile < 0 || tile >= i32(view.skin.y) {
+        return vec4f(0.0);
+    }
+    return textureSampleGrad(skin, smooth_, uv - cell, tile, dx, dy);
+}
+
+fn decoded(c: vec3f) -> vec3f {
+    return select(pow((c + 0.055) / 1.055, vec3f(2.4)), c / 12.92, c <= vec3f(0.04045));
+}
+
 @fragment
 fn fs_mesh(in: Point, @builtin(front_facing) front: bool) -> @location(0) vec4f {
     let shading = u32(view.back.w);
+    let dx = dpdx(in.uv);
+    let dy = dpdy(in.uv);
     var n = normal_of(in, front);
     if shading == 1u {
         return vec4f(pow(n * 0.5 + 0.5, vec3f(2.2)), 1.0);
@@ -150,6 +188,19 @@ fn fs_mesh(in: Point, @builtin(front_facing) front: bool) -> @location(0) vec4f 
         let tone = select(vec3f(0.75, 0.10, 0.08), vec3f(0.08, 0.22, 0.70), front);
         n = select(-n, n, front);
         return vec4f(tone * light(n), 1.0);
+    }
+    if shading == 4u && view.skin.x > 0.5 {
+        let c = skin_at(in.uv, dx, dy);
+        if view.skin.x < 1.5 {
+            return vec4f(mix(view.faces.rgb * light(n), decoded(c.rgb), c.a), 1.0);
+        }
+        // As MikkTSpace wants it: nothing is made of length one in between.
+        let base = select(in.normal, n, in.flat_ > 0.5);
+        let bitangent = in.tangent.w * cross(base, in.tangent.xyz);
+        var v = c.xyz * 2.0 - 1.0;
+        v.y = select(v.y, -v.y, view.skin.z > 0.5);
+        let bent = normalize(v.x * in.tangent.xyz + v.y * bitangent + v.z * base);
+        n = select(n, bent, c.a > 0.5);
     }
     n = select(-n, n, front);
     let colour = select(view.faces.rgb, checker(in.uv), shading == 2u);

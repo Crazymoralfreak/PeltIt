@@ -24,22 +24,63 @@ pub enum Level {
 /// Something that happened, with the values its text needs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
-    Started { version: String, system: String },
-    Graphics { name: String },
+    Started {
+        version: String,
+        system: String,
+    },
+    Graphics {
+        name: String,
+    },
     FellBack,
-    SettingsReset { file: String },
+    SettingsReset {
+        file: String,
+    },
     Crashed,
     UpdateChecked,
-    UpdateFound { version: String },
-    UpdateFailed { reason: String },
-    ReportSaved { file: String },
-    WriteFailed { reason: String },
-    ProjectOpened { file: String },
-    ProjectSaved { file: String },
-    ProjectRecovered { file: String },
-    ModelOpened { file: String, triangles: String },
-    ModelFailed { file: String, reason: String },
-    ModelWritten { file: String },
+    UpdateFound {
+        version: String,
+    },
+    UpdateFailed {
+        reason: String,
+    },
+    ReportSaved {
+        file: String,
+    },
+    WriteFailed {
+        reason: String,
+    },
+    ProjectOpened {
+        file: String,
+    },
+    ProjectSaved {
+        file: String,
+    },
+    ProjectRecovered {
+        file: String,
+    },
+    ModelOpened {
+        file: String,
+        triangles: String,
+    },
+    ModelFailed {
+        file: String,
+        reason: String,
+    },
+    ModelWritten {
+        file: String,
+    },
+    Baked {
+        good: String,
+        seconds: String,
+        by: String,
+    },
+    BakeFailed {
+        reason: String,
+    },
+    MapsWritten {
+        count: String,
+        folder: String,
+    },
 }
 
 impl Event {
@@ -48,7 +89,10 @@ impl Event {
             Event::FellBack | Event::SettingsReset { .. } | Event::UpdateFailed { .. } => {
                 Level::Warning
             }
-            Event::Crashed | Event::WriteFailed { .. } | Event::ModelFailed { .. } => Level::Error,
+            Event::Crashed
+            | Event::WriteFailed { .. }
+            | Event::BakeFailed { .. }
+            | Event::ModelFailed { .. } => Level::Error,
             _ => Level::Info,
         }
     }
@@ -71,6 +115,9 @@ impl Event {
             Event::ModelOpened { .. } => "journal-model-opened",
             Event::ModelFailed { .. } => "journal-model-failed",
             Event::ModelWritten { .. } => "journal-model-written",
+            Event::Baked { .. } => "journal-baked",
+            Event::BakeFailed { .. } => "journal-bake-failed",
+            Event::MapsWritten { .. } => "journal-maps-written",
         }
     }
 
@@ -89,7 +136,13 @@ impl Event {
             }
             Event::ModelFailed { file, reason } => vec![("file", file), ("reason", reason)],
             Event::UpdateFound { version } => vec![("version", version)],
-            Event::UpdateFailed { reason } | Event::WriteFailed { reason } => {
+            Event::Baked { good, seconds, by } => {
+                vec![("good", good), ("seconds", seconds), ("by", by)]
+            }
+            Event::MapsWritten { count, folder } => vec![("count", count), ("folder", folder)],
+            Event::UpdateFailed { reason }
+            | Event::BakeFailed { reason }
+            | Event::WriteFailed { reason } => {
                 vec![("reason", reason)]
             }
             Event::FellBack | Event::Crashed | Event::UpdateChecked => vec![],

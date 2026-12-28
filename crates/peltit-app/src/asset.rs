@@ -9,14 +9,15 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use eframe::egui;
-use peltit_mesh::{Error, Finding, Format, Frame, Repair, Repaired, Scene};
+use peltit_mesh::{Error, Finding, Format, Frame, Keep, Repair, Repaired, Scene, simplify};
 use peltit_project::{History, Slot, Source};
-use peltit_render::Surface;
+use peltit_render::{Shading, Surface};
 
+use crate::bake::{Bake, Finished, Picture};
 use crate::journal::{Event, Level};
 use crate::unwrap::{Unwrapped, Uv};
 use crate::view3d::View3d;
-use crate::{Page, PeltItApp};
+use crate::{Page, PeltItApp, batch};
 
 /// Models kept for undo beside those in use, and their triangles in all.
 const CACHED: usize = 8;
@@ -27,6 +28,7 @@ pub fn slot_key(slot: Slot) -> &'static str {
         Slot::High => "slot-high",
         Slot::Low => "slot-low",
         Slot::Cage => "slot-cage",
+        Slot::Decals => "slot-decals",
     }
 }
 
@@ -38,6 +40,7 @@ pub fn slot_from_name(path: &Path) -> Option<Slot> {
             "high" | "hp" | "hi" | "highpoly" => Some(Slot::High),
             "low" | "lp" | "lo" | "lowpoly" => Some(Slot::Low),
             "cage" => Some(Slot::Cage),
+            "decal" | "decals" => Some(Slot::Decals),
             _ => None,
         })
 }
@@ -103,9 +106,31 @@ impl Model {
         }
     }
 
-    /// Whether a repair would change something.
+    /// `scene`, a copy of this model, with the tangents of its UV for a
+    /// normal map.
+    pub fn dressed(&self, scene: Arc<Scene>) -> Self {
+        use rayon::prelude::*;
+        let parts = scene.parts.par_iter();
+        let tangents: Vec<_> = parts.map(peltit_bake::tangents).collect();
+        let same = Arc::ptr_eq(&scene, &self.scene);
+        Self {
+            source: self.source.clone(),
+            surface: Arc::new(Surface::with_tangents(&scene, &tangents)),
+            findings: if same {
+                Arc::clone(&self.findings)
+            } else {
+                Arc::default()
+            },
+            scene,
+            number: next_number(),
+        }
+    }
+
+    /// Whether a repair would change something. What was made simpler is
+    /// repaired before that, or not at all.
     pub fn repairable(&self) -> bool {
         self.source.repair.is_none()
+            && self.source.reduce.is_none()
             && self
                 .findings
                 .iter()
@@ -142,6 +167,11 @@ impl Job {
         self.cancelled.store(true, Ordering::Relaxed);
     }
 
+    /// The place it reads a model of the project for.
+    pub fn fills(&self) -> Option<Slot> {
+        self.fills
+    }
+
     pub fn file(&self) -> String {
         file_name(&self.source.path)
     }
@@ -151,6 +181,12 @@ pub enum News {
     /// The files picked in the dialog, and what for.
     Picked(Vec<PathBuf>, Ask),
     Unwrapped(u64, Box<Result<Unwrapped, peltit_uv::Error>>),
+    Baked(u64, Box<Result<Finished, peltit_bake::Error>>),
+    Picture(Arc<Picture>),
+    /// The folder of the maps, and how many files are in it now.
+    MapsWritten(PathBuf, Result<usize, String>),
+    /// None in place of an item: the batch has ended.
+    Batch(u64, Option<(usize, batch::State)>),
     /// Where to write the Low-Poly; None when the dialog was closed.
     MeshAs(Option<PathBuf>),
     MeshWritten(PathBuf, Result<(), Error>),
@@ -184,15 +220,24 @@ pub enum Ask {
     More,
     /// The file to write the Low-Poly to.
     Export,
+    /// The folder to write the maps to.
+    Maps,
+    /// Textures to bring to the new UV.
+    Transfers(peltit_bake::From),
+    DecalColor,
+    DecalNormal,
+    /// Low-Polys to bake one after another, and the folder for their maps.
+    BatchFiles,
+    BatchFolder,
 }
 
 pub struct Asset {
     pub history: History,
     /// Where the project is on the disk.
     pub file: Option<PathBuf>,
-    models: [Option<Model>; 3],
+    models: [Option<Model>; 4],
     /// Why a model of the project is not here.
-    pub troubles: [Option<(Source, String)>; 3],
+    pub troubles: [Option<(Source, String)>; 4],
     /// Models of undone steps, the oldest first.
     cache: Vec<Model>,
     pub shown: Slot,
@@ -201,6 +246,7 @@ pub struct Asset {
     pub proposal: Option<Proposal>,
     pub view: View3d,
     pub uv: Uv,
+    pub bake: Bake,
     pub ask: Option<Ask>,
     pub news: (Sender<News>, Receiver<News>),
 }
@@ -210,8 +256,8 @@ impl Default for Asset {
         Self {
             history: History::default(),
             file: None,
-            models: [None, None, None],
-            troubles: [None, None, None],
+            models: [None, None, None, None],
+            troubles: [None, None, None, None],
             cache: Vec::new(),
             shown: Slot::Low,
             jobs: Vec::new(),
@@ -219,6 +265,7 @@ impl Default for Asset {
             proposal: None,
             view: View3d::default(),
             uv: Uv::default(),
+            bake: Bake::default(),
             ask: None,
             news: channel(),
         }
@@ -240,20 +287,33 @@ impl Asset {
         asset
     }
 
+    /// The same with another model, for the tours.
+    pub fn and(mut self, slot: Slot, model: Model) -> Self {
+        let mut project = self.history.now().clone();
+        project.set_source(slot, Some(model.source.clone()));
+        self.history = History::opened(project);
+        self.models[slot as usize] = Some(model);
+        self
+    }
+
     /// The model in a place, once it is read.
     pub fn model(&self, slot: Slot) -> Option<&Model> {
         self.models[slot as usize].as_ref()
     }
 
     /// What the view shows: the repaired model while it waits for a yes, the
-    /// Low-Poly with its new UV once there is one.
+    /// Low-Poly with its new UV once there is one, dressed in its maps if the
+    /// view is to show them.
     pub fn visible(&self) -> Option<&Model> {
         match &self.proposal {
             Some(p) if p.slot == self.shown => Some(&p.model),
-            _ => match &self.uv.done {
-                Some(done) if self.shown == Slot::Low => Some(&done.model),
-                _ => self.model(self.shown),
-            },
+            _ if self.shown == Slot::Low => {
+                let dressed = self.view.shading == Shading::Skin || self.bake.level > 0;
+                let level = self.fitting().filter(|_| dressed);
+                let level = level.and_then(|d| d.levels.get(self.bake.level));
+                level.map(|l| &l.model).or_else(|| self.low())
+            }
+            _ => self.model(self.shown),
         }
     }
 
@@ -282,9 +342,9 @@ impl Asset {
         self.jobs.clear();
         self.history = history;
         self.file = file;
-        self.troubles = [None, None, None];
+        self.troubles = [None, None, None, None];
         self.cache.clear();
-        self.models = [None, None, None];
+        self.models = [None, None, None, None];
         self.shown = Slot::Low;
         self.view.fit = true;
         self.uv.view.fit = true;
@@ -350,7 +410,7 @@ impl Asset {
         }
         let project = self.history.now();
         if project.source(self.shown).is_none()
-            && let Some(other) = [Slot::Low, Slot::High, Slot::Cage]
+            && let Some(other) = [Slot::Low, Slot::High, Slot::Cage, Slot::Decals]
                 .into_iter()
                 .find(|s| project.source(*s).is_some())
         {
@@ -465,6 +525,7 @@ impl Asset {
             path,
             more: Vec::new(),
             repair: None,
+            reduce: None,
         };
         self.read(ctx, source, slot, false);
     }
@@ -490,6 +551,16 @@ impl Asset {
 
     /// Reads a model aside. `fill`: the project has it already.
     fn read(&mut self, ctx: &egui::Context, source: Source, slot: Option<Slot>, fill: bool) {
+        // The same model with all its triangles saves the reading.
+        let whole = Source {
+            reduce: None,
+            ..source.clone()
+        };
+        let here = self.models.iter().flatten().chain(&self.cache);
+        let here = here
+            .filter(|_| source.reduce.is_some())
+            .find(|m| m.source == whole)
+            .map(|m| Arc::clone(&m.scene));
         let (job, cancelled) = self.job(source.clone(), slot.filter(|_| fill), false);
         let (send, wake) = (self.news.0.clone(), ctx.clone());
         std::thread::spawn(move || {
@@ -504,16 +575,14 @@ impl Asset {
                     });
                 }
                 let stop = || cancelled.load(Ordering::Relaxed);
-                let mut scene = peltit_mesh::load(&source.path, source.frame, &stop)?;
-                for file in &source.more {
-                    // Only some formats leave the unit open.
-                    let guess = Format::of(file).and_then(Format::guess);
-                    let frame = guess.map(|g| source.frame.unwrap_or(g));
-                    scene.append(peltit_mesh::load(file, frame, &stop)?);
+                let mut scene = match here {
+                    Some(scene) => scene,
+                    None => Arc::new(read_all(&source, &stop)?),
+                };
+                if let Some(target) = source.reduce {
+                    scene = Arc::new(simplify(&scene, target as usize, Keep::Shape));
                 }
-                if let Some(what) = source.repair {
-                    mend(&mut scene, what, &stop)?;
-                }
+                let scene = Arc::unwrap_or_clone(scene);
                 let model = Model::new(source, scene);
                 if stop() {
                     return Err(Error::Cancelled);
@@ -527,6 +596,21 @@ impl Asset {
             });
             wake.request_repaint();
         });
+    }
+
+    /// Makes a Low-Poly of about `triangles` from the High-Poly, or changes
+    /// how many the one made so has.
+    pub fn make_low(&mut self, ctx: &egui::Context, triangles: u32) {
+        let project = self.history.now();
+        let made = project.source(Slot::Low).filter(|s| s.reduce.is_some());
+        let Some(from) = made.or_else(|| project.source(Slot::High)) else {
+            return;
+        };
+        let source = Source {
+            reduce: Some(triangles.max(4)),
+            ..from
+        };
+        self.read(ctx, source, Some(Slot::Low), false);
     }
 
     /// Works out a repair of the shown model and proposes it.
@@ -592,6 +676,21 @@ impl Asset {
     }
 }
 
+/// The model of the files of `source`, repaired if it asks for that.
+fn read_all(source: &Source, stop: &(dyn Fn() -> bool + Sync)) -> Result<Scene, Error> {
+    let mut scene = peltit_mesh::load(&source.path, source.frame, stop)?;
+    for file in &source.more {
+        // Only some formats leave the unit open.
+        let guess = Format::of(file).and_then(Format::guess);
+        let frame = guess.map(|g| source.frame.unwrap_or(g));
+        scene.append(peltit_mesh::load(file, frame, stop)?);
+    }
+    if let Some(what) = source.repair {
+        mend(&mut scene, what, stop)?;
+    }
+    Ok(scene)
+}
+
 /// Repairs every part of `scene`.
 fn mend(scene: &mut Scene, what: Repair, stop: &dyn Fn() -> bool) -> Result<Repaired, Error> {
     let mut done = Repaired::default();
@@ -640,8 +739,16 @@ impl PeltItApp {
                     }
                 }
                 News::Picked(files, Ask::Models(slot)) => self.open_models(ctx, files, slot),
-                News::Picked(_, Ask::Export) => {}
+                News::Picked(files, ask) => self.maps_picked(ctx, files, ask),
                 News::Unwrapped(job, result) => self.asset.uv_news(job, *result),
+                News::Baked(job, result) => {
+                    if let Some(event) = self.asset.bake_news(job, *result) {
+                        self.note(event);
+                    }
+                }
+                News::Picture(picture) => self.asset.picture_news(picture),
+                News::MapsWritten(folder, result) => self.maps_written(&folder, result),
+                News::Batch(job, item) => self.asset.bake.batch.news(job, item),
                 News::MeshAs(file) => self.write_mesh(ctx, file),
                 News::MeshWritten(file, result) => self.mesh_written(&file, result),
                 News::ProjectPicked(file) => self.read_project(ctx, file),
@@ -668,6 +775,7 @@ impl PeltItApp {
             }
         }
         self.asset.tend_uv(ctx);
+        self.asset.tend_bake(ctx);
     }
 
     fn model_read(
@@ -850,11 +958,28 @@ impl PeltItApp {
             self.mesh_dialog(ctx, frame);
             return;
         }
-        let dialog = rfd::AsyncFileDialog::new()
-            .set_title(self.tr.tr("model-open"))
-            .add_filter(self.tr.tr("model-files"), &peltit_mesh::EXTENSIONS)
-            .set_parent(frame);
+        let dialog = rfd::AsyncFileDialog::new().set_parent(frame);
         let (send, wake) = (self.asset.news.0.clone(), ctx.clone());
+        if matches!(ask, Ask::Maps | Ask::BatchFolder) {
+            let folder = dialog.set_title(self.tr.tr("bake-folder")).pick_folder();
+            std::thread::spawn(move || {
+                if let Some(folder) = pollster::block_on(folder) {
+                    let _ = send.send(News::Picked(vec![folder.path().to_owned()], ask));
+                    wake.request_repaint();
+                }
+            });
+            return;
+        }
+        let images = matches!(ask, Ask::Transfers(_) | Ask::DecalColor | Ask::DecalNormal);
+        let dialog = if images {
+            dialog
+                .set_title(self.tr.tr("image-open"))
+                .add_filter(self.tr.tr("image-files"), &peltit_texture::EXTENSIONS)
+        } else {
+            dialog
+                .set_title(self.tr.tr("model-open"))
+                .add_filter(self.tr.tr("model-files"), &peltit_mesh::EXTENSIONS)
+        };
         let files = dialog.pick_files();
         std::thread::spawn(move || {
             if let Some(files) = pollster::block_on(files) {
@@ -876,6 +1001,7 @@ mod tests {
             ("sword_high.fbx", Some(Slot::High)),
             ("Sword-LP.obj", Some(Slot::Low)),
             ("sword_low_cage.obj", Some(Slot::Cage)),
+            ("sword_decals.fbx", Some(Slot::Decals)),
             ("меч_low_v2.glb", Some(Slot::Low)),
             ("highway.obj", None),
             ("slow.stl", None),

@@ -9,4 +9,6 @@ Manual checks before the release, on top of CI. Each stage of [docs/PLAN.md](doc
 - [ ] The tour is offered at the first start and passed to the end with the mouse, then with the keyboard only.
 - [ ] A panel is dragged by its tab to every side of another panel; the layout is the same after a restart.
 - [ ] A saved problem report holds no private names.
+- [ ] A High-Poly and a Low-Poly are dropped, baked, corrected with the brush and saved with the mouse only.
+- [ ] The window turns the model smoothly while a 4K bake runs.
 - [ ] With a broken graphics driver the window opens with software rendering.

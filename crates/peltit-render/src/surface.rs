@@ -3,7 +3,7 @@
 //! A model made ready for the graphics card. This is slow for millions of
 //! triangles and runs outside the interface thread.
 
-use glam::{DVec3, Vec2, Vec3};
+use glam::{DVec3, Vec2, Vec3, Vec4};
 use peltit_mesh::{Part, Scene};
 use rayon::prelude::*;
 
@@ -13,6 +13,8 @@ pub struct Vertex {
     pub position: [f32; 3],
     /// Octahedral, two signed 16-bit numbers.
     pub normal: [i16; 2],
+    /// Octahedral too; an odd second number turns the bitangent around.
+    pub tangent: [i16; 2],
     pub uv: [f32; 2],
 }
 
@@ -48,11 +50,21 @@ fn octahedral(n: Vec3) -> [i16; 2] {
     (v * 32766.0).round().to_array().map(|x| x as i16)
 }
 
-/// Joins corners that share a point, a normal and a UV.
-fn part(part: &Part) -> (Vec<Vertex>, Vec<u32>, Vec<u32>) {
+fn packed_tangent(t: Vec4) -> [i16; 2] {
+    let [x, y] = octahedral(t.truncate());
+    [x, (y & !1) | i16::from(t.w < 0.0)]
+}
+
+/// Normal, tangent and UV.
+type Corner = ([i16; 2], [i16; 2], [f32; 2]);
+
+/// Joins corners that share a point, a normal, a tangent and a UV.
+/// `tangents`: three for each triangle, or none.
+fn part(part: &Part, tangents: &[Vec4]) -> (Vec<Vertex>, Vec<u32>, Vec<u32>) {
     let normals = part.normals.len() == part.triangles.len();
     let uvs = part.uvs.len() == part.triangles.len();
-    let corners: Vec<[([i16; 2], [f32; 2]); 3]> = part
+    let tangent = |i: usize| tangents.get(i).map_or([0; 2], |t| packed_tangent(*t));
+    let corners: Vec<[Corner; 3]> = part
         .triangles
         .par_iter()
         .enumerate()
@@ -60,7 +72,8 @@ fn part(part: &Part) -> (Vec<Vertex>, Vec<u32>, Vec<u32>) {
             std::array::from_fn(|k| {
                 let n = normals.then(|| part.normals[t][k].try_normalize());
                 let uv = if uvs { part.uvs[t][k] } else { Vec2::ZERO };
-                (n.flatten().map_or(FLAT, octahedral), uv.to_array())
+                let normal = n.flatten().map_or(FLAT, octahedral);
+                (normal, tangent(t * 3 + k), uv.to_array())
             })
         })
         .collect();
@@ -71,11 +84,11 @@ fn part(part: &Part) -> (Vec<Vertex>, Vec<u32>, Vec<u32>) {
     let mut first = vec![END; part.points.len()];
     let mut next: Vec<u32> = Vec::with_capacity(part.points.len());
     for (t, corners) in part.triangles.iter().zip(&corners) {
-        for (&point, &(normal, uv)) in t.iter().zip(corners) {
+        for (&point, &(normal, tangent, uv)) in t.iter().zip(corners) {
             let mut at = first[point as usize];
             while at != END {
                 let v = &vertices[at as usize];
-                if v.normal == normal && v.uv == uv {
+                if v.normal == normal && v.tangent == tangent && v.uv == uv {
                     break;
                 }
                 at = next[at as usize];
@@ -86,6 +99,7 @@ fn part(part: &Part) -> (Vec<Vertex>, Vec<u32>, Vec<u32>) {
                 vertices.push(Vertex {
                     position: if p.is_finite() { p } else { Vec3::ZERO }.to_array(),
                     normal,
+                    tangent,
                     uv,
                 });
                 next.push(first[point as usize]);
@@ -125,15 +139,21 @@ fn wires(part: &Part, vertex: &[u32]) -> Vec<u32> {
 
 impl Surface {
     pub fn new(scene: &Scene) -> Self {
+        Self::with_tangents(scene, &[])
+    }
+
+    /// `tangents`: for each part, three for each triangle; a normal map is
+    /// drawn right only with those it was baked for.
+    pub fn with_tangents(scene: &Scene, tangents: &[Vec<Vec4>]) -> Self {
         let mut out = Self {
             low: Vec3::splat(f32::MAX),
             high: Vec3::splat(f32::MIN),
             ..Self::default()
         };
-        for p in &scene.parts {
+        for (i, p) in scene.parts.iter().enumerate() {
             out.starts.push((out.indices.len() / 3) as u32);
             let shift = out.vertices.len() as u32;
-            let (vertices, indices, wires) = part(p);
+            let (vertices, indices, wires) = part(p, tangents.get(i).map_or(&[], |t| t));
             if shift == 0 {
                 (out.vertices, out.indices, out.wires) = (vertices, indices, wires);
             } else {
@@ -259,6 +279,23 @@ mod tests {
         assert_eq!(surface.wires.len(), 7 * 2 * 2);
         assert_eq!(surface.some(1, &[0]), [6, 7, 8]);
         assert!(surface.some(2, &[0]).is_empty() && surface.some(1, &[9]).is_empty());
+    }
+
+    #[test]
+    fn mirrored_tangents_part_a_vertex() {
+        let mut scene = strip();
+        scene.parts.truncate(1);
+        let one = vec![Vec4::new(1.0, 0.0, 0.0, 1.0); 12];
+        let mut two = one.clone();
+        for t in &mut two[6..] {
+            t.w = -1.0;
+        }
+        assert_eq!(Surface::with_tangents(&scene, &[one]).vertices.len(), 6);
+        // The two points on the middle line are now two each.
+        let parted = Surface::with_tangents(&scene, &[two]);
+        assert_eq!(parted.vertices.len(), 8);
+        let odd = parted.vertices.iter().filter(|v| v.tangent[1] & 1 == 1);
+        assert_eq!(odd.count(), 4);
     }
 
     #[test]

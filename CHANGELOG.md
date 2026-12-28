@@ -24,4 +24,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), ver
 - A 2D editor of islands: move, turn, resize, straighten, mirror, align, a stretch map; overlaps are red.
 - Export of the Low-Poly with its new UV as GLB and OBJ.
 - A guided tour and a help article on seams and UV.
+- Baking on the graphics card, or on the processor if the card cannot: normals, AO, curvature, cavity, thickness, ID, position, world space normals and vertex colours in one go; a quick draft and the final maps.
+- A heat map of the rays, a report with ways to fix what went wrong, and a brush that corrects the rays where they miss. A cage from a file works too.
+- Parts matched by name or material, objects and materials that take no part, decals, one map into the vertex colours.
+- Ready textures are brought from the old UV or from the High-Poly to the new UV.
+- A Low-Poly made from the High-Poly, and levels of detail that share its maps or get their own.
+- One High-Poly baked onto many Low-Poly files.
+- Maps on the model in the 3D view, a panel with all maps, and saving them as PNG.
+- A guided tour on fixing a bad bake and a help article on baking.
 - Installers, portable archives, SBOM and `latest.json` are built by the release workflow.

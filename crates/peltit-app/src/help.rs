@@ -41,6 +41,10 @@ impl PeltItApp {
             if ui.add(button).clicked() {
                 tour = Some(Course::Uv);
             }
+            let button = Button::new(self.tr.tr("tour-start-bake")).icon(Icon::PLAY);
+            if ui.add(button).clicked() {
+                tour = Some(Course::Bake);
+            }
         });
         let lang = match self.tr.language() {
             Language::Russian => Lang::Ru,

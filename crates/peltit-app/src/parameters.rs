@@ -10,7 +10,7 @@ use peltit_ui_kit::Icon;
 use peltit_ui_kit::controls::{self, Button, Kind};
 
 use crate::asset::{Ask, Asset, file_name, slot_key};
-use crate::{tour, uv_card};
+use crate::{bake_card, tour, uv_card};
 
 fn fault_key(fault: Fault) -> &'static str {
     match fault {
@@ -48,6 +48,18 @@ pub fn grouped(n: usize) -> String {
     out
 }
 
+/// A row that wraps, with what is low in the middle of what is high.
+pub fn row<R>(ui: &mut Ui, body: impl FnOnce(&mut Ui) -> R) -> egui::InnerResponse<R> {
+    let usual = ui.spacing().interact_size.y;
+    ui.spacing_mut().interact_size.y = 34.0;
+    let out = ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().interact_size.y = usual;
+        body(ui)
+    });
+    ui.spacing_mut().interact_size.y = usual;
+    out
+}
+
 pub fn show(ui: &mut Ui, asset: &mut Asset, tr: &Localizer) {
     egui::ScrollArea::vertical()
         .auto_shrink(false)
@@ -60,14 +72,20 @@ pub fn show(ui: &mut Ui, asset: &mut Asset, tr: &Localizer) {
                 } else if asset.visible().is_some() {
                     controls::card(ui, &tr.tr("check-title"), |ui| faults(ui, asset, tr));
                 }
-                let low = asset.shown == Slot::Low && asset.model(Slot::Low).is_some();
-                if low && asset.proposal.is_none() {
-                    controls::card(ui, &tr.tr("uv-title"), |ui| uv_card::show(ui, asset, tr));
-                }
                 if asset.visible().is_some_and(|m| m.source.frame.is_some())
                     && asset.proposal.is_none()
                 {
                     controls::card(ui, &tr.tr("frame-title"), |ui| frame(ui, asset, tr));
+                }
+                let low = asset.shown == Slot::Low && asset.model(Slot::Low).is_some();
+                if low && asset.proposal.is_none() {
+                    controls::card(ui, &tr.tr("uv-title"), |ui| uv_card::show(ui, asset, tr));
+                    controls::card(ui, &tr.tr("bake-title"), |ui| {
+                        bake_card::show(ui, asset, tr)
+                    });
+                    controls::card(ui, &tr.tr("levels-title"), |ui| {
+                        bake_card::levels(ui, asset, tr);
+                    });
                 }
             });
         });
@@ -104,8 +122,11 @@ fn models(ui: &mut Ui, asset: &mut Asset, tr: &Localizer) {
                 asset.remove(&ui.ctx().clone(), slot);
             }
         });
-        if slot == Slot::Low && asset.model(slot).is_some() {
-            others(ui, asset, tr);
+        if slot == Slot::Low {
+            made_low(ui, asset, tr);
+            if asset.model(slot).is_some() {
+                others(ui, asset, tr);
+            }
         }
         if let Some((_, text)) = &asset.troubles[slot as usize] {
             let tone = controls::palette(ui).danger;
@@ -168,6 +189,37 @@ fn models(ui: &mut Ui, asset: &mut Asset, tr: &Localizer) {
                 controls::hint(ui, &line);
             }
         });
+    }
+}
+
+/// The Low-Poly that is made from the High-Poly: how many triangles it has.
+fn made_low(ui: &mut Ui, asset: &mut Asset, tr: &Localizer) {
+    let project = asset.history.now();
+    let made = project.source(Slot::Low);
+    let ctx = ui.ctx().clone();
+    if let Some(low) = made {
+        let Some(now) = low.reduce else { return };
+        row(ui, |ui| {
+            let name = tr.tr("low-triangles");
+            let wanted = uv_card::number(ui, &name, f64::from(now), 4.0..=5e6, 0);
+            if let Some(n) = wanted.filter(|_| asset.jobs.is_empty()) {
+                asset.make_low(&ctx, n.round() as u32);
+            }
+        });
+        return;
+    }
+    let Some(high) = asset.model(Slot::High) else {
+        return;
+    };
+    // A hundredth is what artists often end up with.
+    let count = (high.scene.triangles() / 100).clamp(500, 50_000);
+    let count = count.min(high.scene.triangles() / 2).max(4);
+    let button = Button::new(tr.tr("low-make"))
+        .icon(Icon::LOD)
+        .kind(Kind::Ghost);
+    let button = ui.add_enabled(asset.jobs.is_empty(), button);
+    if button.on_hover_text(tr.tr("low-make-hint")).clicked() {
+        asset.make_low(&ctx, count as u32);
     }
 }
 
@@ -313,7 +365,7 @@ fn proposal(ui: &mut Ui, asset: &mut Asset, tr: &Localizer) {
         controls::hint(ui, &tr.tr("repair-left"));
         fault_lines(ui, asset, tr);
     }
-    ui.horizontal_wrapped(|ui| {
+    row(ui, |ui| {
         let apply = Button::new(tr.tr("repair-apply"))
             .icon(Icon::CHECK)
             .kind(Kind::Primary);
@@ -337,7 +389,7 @@ fn frame(ui: &mut Ui, asset: &mut Asset, tr: &Localizer) {
     };
     let mut new: Frame = old;
     controls::hint(ui, &tr.tr("frame-hint"));
-    ui.horizontal_wrapped(|ui| {
+    row(ui, |ui| {
         for (key, unit) in [
             (tr.tr("unit-m"), 1.0),
             (tr.tr("unit-cm"), 0.01),
@@ -349,7 +401,7 @@ fn frame(ui: &mut Ui, asset: &mut Asset, tr: &Localizer) {
             }
         }
     });
-    ui.horizontal_wrapped(|ui| {
+    row(ui, |ui| {
         for (key, z_up) in [(tr.tr("axis-y"), false), (tr.tr("axis-z"), true)] {
             if choice(ui, &key, new.z_up == z_up) {
                 new.z_up = z_up;

@@ -76,6 +76,7 @@ fn start(render: Option<RenderState>, scene: Scene) -> Asset {
         more: Vec::new(),
         frame: None,
         repair: None,
+        reduce: None,
     };
     let mut asset = Asset::with(Slot::Low, Model::new(source, scene));
     asset.view.render = render;
@@ -110,6 +111,79 @@ pub fn unwrapped(render: Option<RenderState>, step: usize) -> Asset {
     {
         let first = done.layout.islands.first();
         asset.uv.view.picked.extend(first.map(|i| i.key()));
+    }
+    asset
+}
+
+/// The reach of the rays in the tour of baking: less than the bumps need.
+pub const SHORT: f32 = 0.02;
+
+/// The ball with bumps, and a horn that only the brush can reach.
+fn bumpy() -> Scene {
+    let mut scene = ball(64, true);
+    let horn = Vec3::new(0.35, 0.35, 0.87).normalize();
+    let bumps: Vec<Vec3> = (0..14)
+        .map(|i| {
+            let y = 1.0 - (2.0 * i as f32 + 1.0) / 14.0;
+            let around = i as f32 * 2.399_963;
+            let r = (1.0 - y * y).sqrt();
+            Vec3::new(r * around.cos(), y, r * around.sin())
+        })
+        .filter(|b| b.dot(horn) < 0.8)
+        .collect();
+    let dome = |far: f32, wide: f32| (1.0 - (far / wide).powi(2)).max(0.0);
+    for part in &mut scene.parts {
+        for p in &mut part.points {
+            let out = (*p - Vec3::Y * 0.5) * 2.0;
+            let bump = bumps.iter().map(|b| dome(out.distance(*b), 0.3));
+            let high = 0.032 * bump.sum::<f32>() + 0.075 * dome(out.distance(horn), 0.2);
+            *p += out * high;
+        }
+        let mut smooth = vec![Vec3::ZERO; part.points.len()];
+        for t in &part.triangles {
+            let [a, b, c] = t.map(|i| part.points[i as usize]);
+            for i in t {
+                smooth[*i as usize] += (b - a).cross(c - a);
+            }
+        }
+        let normal = |i: u32| smooth[i as usize].normalize_or_zero();
+        part.normals = part.triangles.iter().map(|t| t.map(normal)).collect();
+    }
+    scene
+}
+
+/// The asset as `step` of the tour of baking finds it.
+pub fn baked(render: Option<RenderState>, step: usize) -> Asset {
+    let source = Source {
+        path: PathBuf::from("ball_high.glb"),
+        more: Vec::new(),
+        frame: None,
+        repair: None,
+        reduce: None,
+    };
+    let mut asset = start(render, ball(ROWS, true)).and(Slot::High, Model::new(source, bumpy()));
+    let reach = |x: f32| {
+        Some(peltit_bake::Reach {
+            front: x,
+            back: SHORT,
+        })
+    };
+    let long = if step >= 3 { 2.0 } else { 1.0 };
+    let how = peltit_bake::Settings {
+        size: 1024,
+        padding: 8,
+        reach: reach(SHORT * long),
+        ..Default::default()
+    };
+    asset.history.change(|p| p.set_bake(Some(how)));
+    if step >= 1 {
+        asset.bake_now(step < 6);
+    }
+    if step >= 2 {
+        asset.bake.shown = crate::bake::Shown::Heat;
+    }
+    if step >= 4 {
+        asset.bake.brush = Some(crate::brush::Brush::default());
     }
     asset
 }

@@ -3,6 +3,7 @@
 use egui::Color32;
 use egui_wgpu::wgpu;
 use peltit_ui_kit::ViewportPalette;
+use rayon::prelude::*;
 use wgpu::util::DeviceExt as _;
 
 use crate::camera::{Camera, Projection};
@@ -23,14 +24,17 @@ pub enum Shading {
     Checker,
     /// Outsides blue, insides red.
     Facing,
+    /// With the skin, see [`Viewport::set_skin`].
+    Skin,
 }
 
 impl Shading {
-    pub const ALL: [Shading; 4] = [
+    pub const ALL: [Shading; 5] = [
         Shading::Plain,
         Shading::Normals,
         Shading::Checker,
         Shading::Facing,
+        Shading::Skin,
     ];
 }
 
@@ -87,6 +91,90 @@ struct Uniforms {
     marked: [f32; 4],
     seam: [f32; 4],
     pointed: [f32; 4],
+    skin: [f32; 4],
+}
+
+/// How a skin is shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Coat {
+    /// As it is, without light.
+    Flat,
+    /// A normal map in tangent space.
+    Normal { flip_y: bool },
+}
+
+/// Square images to put on the model, one for each tile of UDIM.
+pub struct Skin {
+    pub coat: Coat,
+    size: u32,
+    /// By tile, then by size: each level half of the one before.
+    tiles: Vec<Vec<Vec<u8>>>,
+}
+
+impl Skin {
+    /// `tiles`: RGBA of `size` × `size`. Slow for large ones.
+    pub fn new(coat: Coat, size: u32, tiles: Vec<Vec<u8>>) -> Option<Self> {
+        let whole = |t: &Vec<u8>| t.len() == size as usize * size as usize * 4;
+        if size == 0 || tiles.is_empty() || !tiles.iter().all(whole) {
+            return None;
+        }
+        let tiles = tiles.into_iter().map(|tile| {
+            let mut levels = vec![tile];
+            let mut side = size as usize;
+            while side > 1
+                && let Some(last) = levels.last()
+            {
+                let half = halved(last, side);
+                levels.push(half);
+                side /= 2;
+            }
+            levels
+        });
+        Some(Self {
+            coat,
+            size,
+            tiles: tiles.collect(),
+        })
+    }
+
+    pub fn size(&self) -> u32 {
+        self.size
+    }
+
+    /// A tile with as few pixels as do for a side of `wanted`, none longer
+    /// than `most`: its side and RGBA.
+    pub fn fitting(&self, number: usize, wanted: u32, most: u32) -> Option<(u32, &[u8])> {
+        let levels = self.tiles.get(number)?.iter().enumerate();
+        let sides = levels.map(|(i, l)| (self.size >> i, l.as_slice()));
+        let mut sides = sides.filter(|(side, _)| *side <= most);
+        let first = sides.next()?;
+        let rest = sides.take_while(|(side, _)| *side >= wanted);
+        Some(rest.last().unwrap_or(first))
+    }
+}
+
+/// An image of `side` pixels at half the size.
+fn halved(from: &[u8], side: usize) -> Vec<u8> {
+    let half = side / 2;
+    let mut out = vec![0; half * half * 4];
+    out.par_chunks_mut(half * 4)
+        .enumerate()
+        .for_each(|(y, row)| {
+            for (x, to) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                let at = |x: usize, y: usize| (y * side + x) * 4;
+                let four = [
+                    at(2 * x, 2 * y),
+                    at(2 * x + 1, 2 * y),
+                    at(2 * x, 2 * y + 1),
+                    at(2 * x + 1, 2 * y + 1),
+                ];
+                for (c, to) in to.iter_mut().enumerate() {
+                    let sum: u32 = four.iter().map(|i| u32::from(from[i + c])).sum();
+                    *to = ((sum + 2) / 4) as u8;
+                }
+            }
+        });
+    out
 }
 
 struct Target {
@@ -106,7 +194,10 @@ struct Buffers {
 
 pub struct Viewport {
     uniforms: wgpu::Buffer,
+    layout: wgpu::BindGroupLayout,
     group: wgpu::BindGroup,
+    /// What the shader has to know of the skin.
+    skin: [f32; 4],
     background: wgpu::RenderPipeline,
     grid: wgpu::RenderPipeline,
     mesh: wgpu::RenderPipeline,
@@ -144,31 +235,42 @@ impl Viewport {
         });
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("view"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
                 },
-                count: None,
-            }],
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
         });
-        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("view"),
-            layout: &layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: uniforms.as_entire_binding(),
-            }],
-        });
+        let group = bind(device, &layout, &uniforms, &skin_texture(device, 1, 1, 1));
         let pipelines = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("view"),
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let attributes = wgpu::vertex_attr_array![0 => Float32x3, 1 => Snorm16x2, 2 => Float32x2];
+        let attributes = wgpu::vertex_attr_array![0 => Float32x3, 1 => Snorm16x2, 3 => Snorm16x2, 2 => Float32x2];
         let vertex = wgpu::VertexBufferLayout {
             array_stride: size_of::<Vertex>() as u64,
             step_mode: wgpu::VertexStepMode::Vertex,
@@ -251,7 +353,9 @@ impl Viewport {
             behind: make("fs_marked_behind", Always, false, 0, false),
             line: make("fs_line", LessEqual, false, -4, false),
             uniforms,
+            layout,
             group,
+            skin: [0.0; 4],
             target: None,
             buffers: None,
             marks: None,
@@ -293,6 +397,61 @@ impl Viewport {
         self.marks = None;
         self.lines = None;
         self.drawn = None;
+    }
+
+    /// Whether the card can hold `tiles` images of `size` × `size`.
+    pub fn fits_skin(device: &wgpu::Device, size: u32, tiles: u32) -> bool {
+        let limits = device.limits();
+        size <= limits.max_texture_dimension_2d && tiles <= limits.max_texture_array_layers
+    }
+
+    /// Takes the images for [`Shading::Skin`].
+    pub fn set_skin(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, skin: Option<&Skin>) {
+        self.drawn = None;
+        let skin = skin.filter(|s| Self::fits_skin(device, s.size, s.tiles.len() as u32));
+        let Some(skin) = skin else {
+            let none = skin_texture(device, 1, 1, 1);
+            self.group = bind(device, &self.layout, &self.uniforms, &none);
+            self.skin = [0.0; 4];
+            return;
+        };
+        let count = skin.tiles.len() as u32;
+        let levels = skin.size.ilog2() + 1;
+        let texture = skin_texture(device, skin.size, count, levels);
+        for (z, tile) in skin.tiles.iter().enumerate() {
+            for (level, pixels) in tile.iter().enumerate() {
+                let side = skin.size >> level;
+                queue.write_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &texture,
+                        mip_level: level as u32,
+                        origin: wgpu::Origin3d {
+                            x: 0,
+                            y: 0,
+                            z: z as u32,
+                        },
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    pixels,
+                    wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(side * 4),
+                        rows_per_image: None,
+                    },
+                    wgpu::Extent3d {
+                        width: side,
+                        height: side,
+                        depth_or_array_layers: 1,
+                    },
+                );
+            }
+        }
+        self.group = bind(device, &self.layout, &self.uniforms, &texture);
+        let (kind, flip) = match skin.coat {
+            Coat::Flat => (1.0, 0.0),
+            Coat::Normal { flip_y } => (2.0, f32::from(flip_y)),
+        };
+        self.skin = [kind, count as f32, flip, 0.0];
     }
 
     /// Takes the thick lines to draw on the model.
@@ -345,7 +504,11 @@ impl Viewport {
         let Some(target) = &self.target else {
             return false;
         };
-        queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&uniforms(view, size)));
+        queue.write_buffer(
+            &self.uniforms,
+            0,
+            bytemuck::bytes_of(&uniforms(view, size, self.skin)),
+        );
         let mut encoder = device.create_command_encoder(&Default::default());
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -403,6 +566,60 @@ impl Viewport {
     }
 }
 
+fn skin_texture(device: &wgpu::Device, size: u32, tiles: u32, levels: u32) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("skin"),
+        size: wgpu::Extent3d {
+            width: size,
+            height: size,
+            depth_or_array_layers: tiles,
+        },
+        mip_level_count: levels,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    })
+}
+
+fn bind(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    uniforms: &wgpu::Buffer,
+    skin: &wgpu::Texture,
+) -> wgpu::BindGroup {
+    let view = skin.create_view(&wgpu::TextureViewDescriptor {
+        dimension: Some(wgpu::TextureViewDimension::D2Array),
+        ..Default::default()
+    });
+    let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+        label: Some("skin"),
+        mag_filter: wgpu::FilterMode::Linear,
+        min_filter: wgpu::FilterMode::Linear,
+        mipmap_filter: wgpu::MipmapFilterMode::Linear,
+        ..Default::default()
+    });
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("view"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: uniforms.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(&view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::Sampler(&sampler),
+            },
+        ],
+    })
+}
+
 fn target(device: &wgpu::Device, size: [u32; 2]) -> Target {
     let make = |format, samples, usage, views: &[wgpu::TextureFormat]| {
         device.create_texture(&wgpu::TextureDescriptor {
@@ -442,7 +659,7 @@ fn target(device: &wgpu::Device, size: [u32; 2]) -> Target {
     }
 }
 
-fn uniforms(view: &View, size: [u32; 2]) -> Uniforms {
+fn uniforms(view: &View, size: [u32; 2], skin: [f32; 4]) -> Uniforms {
     let camera = &view.camera;
     let clip = camera.eye_relative_view_projection(f64::from(size[0]) / f64::from(size[1]));
     let (eye, back) = (camera.eye(), camera.back());
@@ -482,5 +699,6 @@ fn uniforms(view: &View, size: [u32; 2]) -> Uniforms {
         marked: colour(view.look.marked),
         seam: colour(view.look.seam),
         pointed: colour(view.look.pointed),
+        skin,
     }
 }

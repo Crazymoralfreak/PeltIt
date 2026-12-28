@@ -110,6 +110,14 @@ opt-level = 3
 opt-level = 3
 [profile.release.package.smallvec]
 opt-level = 3
+[profile.release.package.obvhs]
+opt-level = 3
+[profile.release.package.meshopt]
+opt-level = 3
+[profile.release.package.mikktspace]
+opt-level = 3
+[profile.release.package.image]
+opt-level = 3
 [profile.release.package.peltit-app]
 opt-level = "s"
 [profile.release.package.peltit-ui-kit]

@@ -10,11 +10,11 @@ use peltit_ui_kit::controls::{self, Button, Kind};
 use peltit_uv::{Cut, Flatten, MAX_TILES, Settings};
 
 use crate::asset::{Ask, Asset};
-use crate::parameters::{choice, grouped};
+use crate::parameters::{choice, grouped, row};
 use crate::uv_view;
 
 /// A number that makes a step once it is entered, not at every move.
-fn number(
+pub fn number(
     ui: &mut Ui,
     name: &str,
     now: f64,
@@ -46,7 +46,7 @@ fn number(
 }
 
 /// A button that shows what is chosen and opens the others.
-fn chooser(ui: &mut Ui, name: &str, now: u32, all: &[u32]) -> Option<u32> {
+pub fn chooser(ui: &mut Ui, name: &str, now: u32, all: &[u32]) -> Option<u32> {
     let mut out = None;
     controls::hint(ui, name);
     let button = ui.add(Button::new(now.to_string()).icon(Icon::DOWN));
@@ -95,7 +95,7 @@ pub fn show(ui: &mut Ui, asset: &mut Asset, tr: &Localizer) {
     }
     ui.separator();
     let ready = asset.unwrapped().is_some();
-    ui.horizontal_wrapped(|ui| {
+    row(ui, |ui| {
         let export = Button::new(tr.tr("mesh-export")).icon(Icon::EXPORT);
         if ui.add_enabled(ready, export).clicked() {
             asset.ask = Some(Ask::Export);
@@ -169,7 +169,7 @@ fn cuts(ui: &mut Ui, asset: &Asset, tr: &Localizer, new: &mut Settings) {
         Cut::Auto { sharp, .. } => sharp,
         _ => true,
     };
-    ui.horizontal_wrapped(|ui| {
+    row(ui, |ui| {
         for (text, few) in [(tr.tr("uv-few"), true), (tr.tr("uv-fast"), false)] {
             let on = matches!(new.cut, Cut::Auto { few: now, .. } if now == few);
             if choice(ui, &text, on) && !on {
@@ -197,7 +197,7 @@ fn cuts(ui: &mut Ui, asset: &Asset, tr: &Localizer, new: &mut Settings) {
         Cut::Seams { .. } => {}
     }
     controls::hint(ui, &tr.tr("uv-flatten"));
-    ui.horizontal_wrapped(|ui| {
+    row(ui, |ui| {
         for (name, how) in [("ABF++", Flatten::Abf), ("LSCM", Flatten::Lscm)] {
             let hint = match how {
                 Flatten::Abf => tr.tr("uv-abf-hint"),
@@ -214,7 +214,7 @@ fn cuts(ui: &mut Ui, asset: &Asset, tr: &Localizer, new: &mut Settings) {
 }
 
 fn map(ui: &mut Ui, asset: &Asset, tr: &Localizer, new: &mut Settings) {
-    ui.horizontal_wrapped(|ui| {
+    row(ui, |ui| {
         let sizes = [512, 1024, 2048, 4096, 8192, 16384];
         if let Some(size) = chooser(ui, &tr.tr("uv-size"), new.size, &sizes) {
             // The same share of the map stays free.
@@ -225,7 +225,7 @@ fn map(ui: &mut Ui, asset: &Asset, tr: &Localizer, new: &mut Settings) {
     if matches!(new.cut, Cut::Keep { pack: false }) {
         return;
     }
-    ui.horizontal_wrapped(|ui| {
+    row(ui, |ui| {
         let most = [2, 4, 8, 16, 32, 64, 128];
         let sound = |p: &&u32| **p <= new.size / 8;
         let all: Vec<u32> = most.iter().filter(sound).copied().collect();
@@ -234,7 +234,7 @@ fn map(ui: &mut Ui, asset: &Asset, tr: &Localizer, new: &mut Settings) {
         }
     });
     controls::toggle(ui, &mut new.rotate, &tr.tr("uv-rotate"));
-    ui.horizontal_wrapped(|ui| {
+    row(ui, |ui| {
         let (now, most) = (f64::from(new.tiles), f64::from(MAX_TILES));
         if let Some(tiles) = number(ui, &tr.tr("uv-tiles"), now, 1.0..=most, 0) {
             new.tiles = tiles.round() as u32;
@@ -247,7 +247,7 @@ fn map(ui: &mut Ui, asset: &Asset, tr: &Localizer, new: &mut Settings) {
         new.density = own.then_some((now * 0.95).max(1.0).floor());
     }
     if let Some(density) = &mut new.density {
-        ui.horizontal_wrapped(|ui| {
+        row(ui, |ui| {
             let now = f64::from(*density) / 100.0;
             if let Some(d) = number(ui, &tr.tr("uv-density-set"), now, 0.01..=100_000.0, 2) {
                 *density = (d * 100.0) as f32;

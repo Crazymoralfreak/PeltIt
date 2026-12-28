@@ -9,6 +9,8 @@ use peltit_project::Slot;
 use peltit_ui_kit::controls::{self, Button, DialogAnswer, Kind};
 
 use crate::asset::Asset;
+use crate::bake::Shown;
+use crate::layout::Preset;
 use crate::{Page, PeltItApp, sample};
 
 const HINT_WIDTH: f32 = 300.0;
@@ -19,6 +21,7 @@ pub enum Course {
     Window,
     Import,
     Uv,
+    Bake,
 }
 
 impl Course {
@@ -28,6 +31,7 @@ impl Course {
             Course::Window => "window",
             Course::Import => "import",
             Course::Uv => "uv",
+            Course::Bake => "bake",
         }
     }
 
@@ -36,6 +40,7 @@ impl Course {
             Course::Window => &WINDOW,
             Course::Import => &IMPORT,
             Course::Uv => &UV,
+            Course::Bake => &BAKE,
         }
     }
 }
@@ -58,6 +63,13 @@ pub enum Target {
     Stretch,
     UvMap,
     Turn,
+    Draft,
+    Heat,
+    Reach,
+    Brush,
+    View,
+    Bake,
+    Maps,
 }
 
 /// What finishes a step.
@@ -77,6 +89,13 @@ enum Done {
     StretchShown,
     IslandPicked,
     IslandMoved,
+    Drafted,
+    HeatShown,
+    Extended,
+    BrushTaken,
+    Painted,
+    Baked,
+    NormalShown,
 }
 
 /// One step of a tour.
@@ -141,6 +160,17 @@ const UV: [Step; 5] = [
     on_asset(Target::Turn, Done::IslandMoved),
 ];
 
+/// A ball with bumps on a plain one, whose rays are too short.
+const BAKE: [Step; 7] = [
+    on_asset(Target::Draft, Done::Drafted),
+    on_asset(Target::Heat, Done::HeatShown),
+    on_asset(Target::Reach, Done::Extended),
+    on_asset(Target::Brush, Done::BrushTaken),
+    on_asset(Target::View, Done::Painted),
+    on_asset(Target::Bake, Done::Baked),
+    on_asset(Target::Maps, Done::NormalShown),
+];
+
 /// What the user had open while a tour shows a model of its own.
 pub struct Stash {
     pub asset: Asset,
@@ -165,6 +195,13 @@ impl Step {
             Target::Stretch => ("tour-stretch", "tour-stretch-text"),
             Target::UvMap => ("tour-map", "tour-map-text"),
             Target::Turn => ("tour-turn", "tour-turn-text"),
+            Target::Draft => ("tour-draft", "tour-draft-text"),
+            Target::Heat => ("tour-heat", "tour-heat-text"),
+            Target::Reach => ("tour-reach", "tour-reach-text"),
+            Target::Brush => ("tour-brush", "tour-brush-text"),
+            Target::View => ("tour-paint", "tour-paint-text"),
+            Target::Bake => ("tour-bake", "tour-bake-text"),
+            Target::Maps => ("tour-maps", "tour-maps-text"),
         }
     }
 }
@@ -264,6 +301,7 @@ impl PeltItApp {
             let render = self.asset.view.render.clone();
             let asset = match course {
                 Course::Uv => sample::unwrapped(render, step),
+                Course::Bake => sample::baked(render, step),
                 _ => sample::asset(render, step),
             };
             let asset = std::mem::replace(&mut self.asset, asset);
@@ -272,8 +310,10 @@ impl PeltItApp {
                     asset,
                     layouts: std::mem::take(&mut self.layouts),
                 });
-                if course == Course::Uv {
-                    self.layouts.choose(crate::layout::Preset::Uv.id());
+                match course {
+                    Course::Uv => self.layouts.choose(Preset::Uv.id()),
+                    Course::Bake => self.layouts.choose(Preset::Baking.id()),
+                    _ => {}
                 }
             }
         }
@@ -342,6 +382,9 @@ impl PeltItApp {
             return;
         };
         let asset = &self.asset;
+        let still = asset.bake.progress().is_none();
+        let skin = asset.view.shading == peltit_render::Shading::Skin;
+        let normal = Shown::Map(peltit_bake::Key::Map(peltit_bake::Map::Normal));
         let done = match step.done {
             Done::Opened(page) => self.page == page,
             Done::ThemeChanged => self.settings.theme != tour.before.0,
@@ -362,6 +405,19 @@ impl PeltItApp {
                 let how = asset.history.now().uv();
                 how.is_some_and(|s| !s.edits.is_empty())
             }
+            Done::Drafted => asset.fitting().is_some(),
+            Done::HeatShown => skin && asset.bake.shown == Shown::Heat,
+            Done::Extended => {
+                let reach = asset.history.now().bake().and_then(|b| b.reach);
+                still && reach.is_some_and(|r| r.front > sample::SHORT)
+            }
+            Done::BrushTaken => asset.bake.brush.is_some(),
+            Done::Painted => {
+                let how = asset.history.now().bake();
+                still && how.is_some_and(|b| b.paint != Default::default())
+            }
+            Done::Baked => still && asset.fitting().is_some_and(|d| !d.draft),
+            Done::NormalShown => skin && asset.bake.shown == normal,
         };
         if done {
             self.enter_step(course, at + 1, false);

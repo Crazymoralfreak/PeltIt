@@ -15,6 +15,7 @@ mod history;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
+use peltit_bake::Settings as Bake;
 use peltit_mesh::{Frame, Repair};
 use peltit_uv::Settings;
 use serde::{Deserialize, Serialize};
@@ -34,10 +35,12 @@ pub enum Slot {
     High,
     Low,
     Cage,
+    /// Lies over the High-Poly.
+    Decals,
 }
 
 impl Slot {
-    pub const ALL: [Slot; 3] = [Slot::High, Slot::Low, Slot::Cage];
+    pub const ALL: [Slot; 4] = [Slot::High, Slot::Low, Slot::Cage, Slot::Decals];
 }
 
 /// What a node does.
@@ -65,14 +68,56 @@ pub enum Op {
         #[serde(flatten)]
         how: Settings,
     },
+    /// Takes triangles away, so the model of its input becomes a Low-Poly.
+    Reduce { triangles: u32 },
+    /// Makes levels of detail from the model of its input.
+    Levels {
+        #[serde(flatten)]
+        what: Levels,
+    },
+    /// Makes maps. It takes from the Low-Poly first, then from what there is
+    /// of the High-Poly, the cage and the decals, in this order.
+    Bake {
+        #[serde(flatten)]
+        how: Box<Bake>,
+    },
+}
+
+/// Levels of detail after the first one.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Levels {
+    /// The share of the triangles each keeps, from 0 to 1.
+    pub shares: Vec<f32>,
+    /// Each gets maps of its own; else all use those of the first.
+    pub bake: bool,
+}
+
+impl Default for Levels {
+    fn default() -> Self {
+        Self {
+            shares: vec![0.5, 0.25, 0.12],
+            bake: false,
+        }
+    }
+}
+
+impl Levels {
+    pub const MOST: usize = 7;
+
+    fn is_sound(&self) -> bool {
+        (1..=Self::MOST).contains(&self.shares.len())
+            && self.shares.iter().all(|s| (0.001..=1.0).contains(s))
+    }
 }
 
 impl Op {
     /// How many nodes it takes from.
-    fn inputs(&self) -> usize {
+    fn inputs(&self) -> std::ops::RangeInclusive<usize> {
         match self {
-            Op::Model { .. } => 0,
-            Op::Repair { .. } | Op::Unwrap { .. } => 1,
+            Op::Model { .. } => 0..=0,
+            Op::Repair { .. } | Op::Unwrap { .. } | Op::Reduce { .. } | Op::Levels { .. } => 1..=1,
+            Op::Bake { .. } => 1..=4,
         }
     }
 }
@@ -94,6 +139,8 @@ pub struct Source {
     pub more: Vec<PathBuf>,
     pub frame: Option<Frame>,
     pub repair: Option<Repair>,
+    /// The triangles that are left of the model.
+    pub reduce: Option<u32>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -116,45 +163,102 @@ impl Project {
             .find(|n| matches!(&n.op, Op::Model { slot, .. } if *slot == wanted))
     }
 
-    /// The repair that directly follows node `id`.
-    fn repair_of(&self, id: u32) -> Option<&Node> {
+    /// The first node behind `id` that does what is `wanted`.
+    fn after(&self, id: u32, wanted: fn(&Op) -> bool) -> Option<&Node> {
         self.nodes
             .iter()
-            .find(|n| matches!(n.op, Op::Repair { .. }) && n.inputs == [id])
+            .find(|n| wanted(&n.op) && n.inputs.first() == Some(&id))
+    }
+
+    fn node(&self, id: u32) -> Option<&Node> {
+        self.nodes.iter().find(|n| n.id == id)
+    }
+
+    /// The nodes of a model: reading, repair, reduction.
+    fn chain(&self, slot: Slot) -> [Option<u32>; 3] {
+        let id = self.model(slot).map(|n| n.id);
+        let repair = id.and_then(|i| self.after(i, |o| matches!(o, Op::Repair { .. })));
+        let repair = repair.map(|n| n.id);
+        let last = repair.or(id);
+        let reduce = last.and_then(|i| self.after(i, |o| matches!(o, Op::Reduce { .. })));
+        [id, repair, reduce.map(|n| n.id)]
+    }
+
+    /// The last node of a model before its UV.
+    fn end(&self, slot: Slot) -> Option<u32> {
+        self.chain(slot).into_iter().flatten().last()
+    }
+
+    /// What is made from the Low-Poly: UV, levels, maps.
+    fn made(&self) -> [Option<u32>; 3] {
+        let Some(end) = self.end(Slot::Low) else {
+            return [None; 3];
+        };
+        let of = |id: u32, wanted| self.after(id, wanted).map(|n| n.id);
+        let uv = of(end, |o| matches!(o, Op::Unwrap { .. }));
+        let last = uv.unwrap_or(end);
+        let levels = of(last, |o| matches!(o, Op::Levels { .. }));
+        let last = levels.unwrap_or(last);
+        [uv, levels, of(last, |o| matches!(o, Op::Bake { .. }))]
+    }
+
+    /// Joins what is made from the Low-Poly anew after a change.
+    fn join(&mut self, [uv, levels, bake]: [Option<u32>; 3]) {
+        let Some(mut last) = self.end(Slot::Low) else {
+            let gone = [uv, levels, bake];
+            self.nodes.retain(|n| !gone.contains(&Some(n.id)));
+            return;
+        };
+        let others = [Slot::High, Slot::Cage, Slot::Decals].map(|s| self.end(s));
+        for id in [uv, levels].into_iter().flatten() {
+            if let Some(node) = self.nodes.iter_mut().find(|n| n.id == id) {
+                node.inputs = vec![last];
+                last = id;
+            }
+        }
+        if let Some(node) = self.nodes.iter_mut().find(|n| Some(n.id) == bake) {
+            node.inputs = std::iter::once(last)
+                .chain(others.into_iter().flatten())
+                .collect();
+        }
+        self.sort();
     }
 
     /// The standard chain of a model.
     pub fn source(&self, slot: Slot) -> Option<Source> {
-        let node = self.model(slot)?;
+        let [id, repair, reduce] = self.chain(slot).map(|i| i.and_then(|i| self.node(i)));
         let Op::Model {
             path, more, frame, ..
-        } = &node.op
+        } = &id?.op
         else {
             return None;
         };
-        let repair = self.repair_of(node.id).and_then(|n| match n.op {
-            Op::Repair { what } => Some(what),
-            _ => None,
-        });
         Some(Source {
             path: path.clone(),
             more: more.clone(),
             frame: *frame,
-            repair,
+            repair: repair.and_then(|n| match n.op {
+                Op::Repair { what } => Some(what),
+                _ => None,
+            }),
+            reduce: reduce.and_then(|n| match n.op {
+                Op::Reduce { triangles } => Some(triangles),
+                _ => None,
+            }),
         })
     }
 
     /// Changes the nodes of a model; a place keeps its nodes, so what takes
     /// from them later stays joined.
     pub fn set_source(&mut self, slot: Slot, source: Option<Source>) {
-        let old = self.model(slot).map(|n| n.id);
-        let old_repair = old.and_then(|id| self.repair_of(id)).map(|n| n.id);
+        let made = self.made();
+        let [old, old_repair, old_reduce] = self.chain(slot);
+        let gone = |p: &mut Self, id: Option<u32>| p.nodes.retain(|n| Some(n.id) != id);
         let Some(source) = source else {
-            let gone = [old, old_repair];
-            let gone = |id: u32| gone.contains(&Some(id));
-            // What takes from the model goes with it.
-            self.nodes
-                .retain(|n| !gone(n.id) && !n.inputs.iter().any(|i| gone(*i)));
+            for id in [old, old_repair, old_reduce] {
+                gone(self, id);
+            }
+            self.join(made);
             return;
         };
         let op = Op::Model {
@@ -163,56 +267,68 @@ impl Project {
             more: source.more,
             frame: source.frame,
         };
-        let id = self.put(old, op, Vec::new());
-        let uv = [old_repair, old]
-            .into_iter()
-            .flatten()
-            .find_map(|i| self.uv_of(i).map(|n| n.id));
-        let end = match source.repair {
-            Some(what) => self.put(old_repair, Op::Repair { what }, vec![id]),
-            None => {
-                self.nodes.retain(|n| Some(n.id) != old_repair);
-                id
-            }
-        };
-        if let Some(node) = self.nodes.iter_mut().find(|n| Some(n.id) == uv) {
-            node.inputs = vec![end];
+        let mut last = self.put(old, op, Vec::new());
+        match source.repair {
+            Some(what) => last = self.put(old_repair, Op::Repair { what }, vec![last]),
+            None => gone(self, old_repair),
         }
-        self.sort();
-    }
-
-    /// The unwrap that directly follows node `id`.
-    fn uv_of(&self, id: u32) -> Option<&Node> {
-        self.nodes
-            .iter()
-            .find(|n| matches!(n.op, Op::Unwrap { .. }) && n.inputs == [id])
-    }
-
-    /// The last node of a model before its UV.
-    fn end(&self, slot: Slot) -> Option<u32> {
-        let id = self.model(slot)?.id;
-        Some(self.repair_of(id).map_or(id, |n| n.id))
+        match source.reduce {
+            Some(triangles) => {
+                self.put(old_reduce, Op::Reduce { triangles }, vec![last]);
+            }
+            None => gone(self, old_reduce),
+        }
+        self.join(made);
     }
 
     /// How the Low-Poly is unwrapped; None leaves it as it is.
     pub fn uv(&self) -> Option<&Settings> {
-        match &self.uv_of(self.end(Slot::Low)?)?.op {
+        match &self.node(self.made()[0]?)?.op {
             Op::Unwrap { how } => Some(how),
             _ => None,
         }
     }
 
     pub fn set_uv(&mut self, how: Option<Settings>) {
+        self.set_made(0, how.map(|how| Op::Unwrap { how }));
+    }
+
+    pub fn levels(&self) -> Option<&Levels> {
+        match &self.node(self.made()[1]?)?.op {
+            Op::Levels { what } => Some(what),
+            _ => None,
+        }
+    }
+
+    pub fn set_levels(&mut self, what: Option<Levels>) {
+        self.set_made(1, what.map(|what| Op::Levels { what }));
+    }
+
+    /// How the maps are baked.
+    pub fn bake(&self) -> Option<&Bake> {
+        match &self.node(self.made()[2]?)?.op {
+            Op::Bake { how } => Some(how),
+            _ => None,
+        }
+    }
+
+    pub fn set_bake(&mut self, how: Option<Bake>) {
+        self.set_made(2, how.map(|how| Op::Bake { how: Box::new(how) }));
+    }
+
+    fn set_made(&mut self, at: usize, op: Option<Op>) {
         let Some(end) = self.end(Slot::Low) else {
             return;
         };
-        let old = self.uv_of(end).map(|n| n.id);
-        match how {
-            Some(how) => {
-                self.put(old, Op::Unwrap { how }, vec![end]);
+        let mut made = self.made();
+        match op {
+            Some(op) => made[at] = Some(self.put(made[at], op, vec![end])),
+            None => {
+                let gone = made[at].take();
+                self.nodes.retain(|n| Some(n.id) != gone);
             }
-            None => self.nodes.retain(|n| Some(n.id) != old),
         }
+        self.join(made);
     }
 
     /// Puts every node behind those it takes from.
@@ -243,7 +359,7 @@ impl Project {
         let mut seen = BTreeSet::new();
         let mut slots = BTreeSet::new();
         for node in &self.nodes {
-            if node.inputs.len() != node.op.inputs() {
+            if !node.op.inputs().contains(&node.inputs.len()) {
                 return Err(format!("node {} has a wrong number of inputs", node.id));
             }
             // Nodes stand in the order they work in, so there are no loops.
@@ -253,9 +369,14 @@ impl Project {
             if !seen.insert(node.id) {
                 return Err(format!("node {} is there twice", node.id));
             }
-            if let Op::Unwrap { how } = &node.op
-                && !how.is_sound()
-            {
+            let sound = match &node.op {
+                Op::Unwrap { how } => how.is_sound(),
+                Op::Bake { how } => how.is_sound(),
+                Op::Levels { what } => what.is_sound(),
+                Op::Reduce { triangles } => *triangles > 0,
+                Op::Model { .. } | Op::Repair { .. } => true,
+            };
+            if !sound {
                 return Err(format!("node {} has senseless numbers", node.id));
             }
             if let Op::Model { slot, frame, .. } = &node.op {

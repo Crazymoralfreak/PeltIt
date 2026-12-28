@@ -21,6 +21,8 @@ Rules that shape the code:
 | `peltit-mesh` | Reads FBX, OBJ, glTF and STL; checks and repairs; writes GLB and OBJ |
 | `peltit-uv` | Seams, LSCM and ABF++, packing, UDIM, stretch |
 | `peltit-xatlas` | A safe wrapper over the xatlas sources |
+| `peltit-bake` | Rays from the Low-Poly to the High-Poly on the graphics card or the processor, all maps, the heat map and the report |
+| `peltit-texture` | Images of 16 bits: reads PNG, JPEG and TGA, writes PNG |
 | `peltit-render` | The camera and the 3D view, drawn into a texture |
 | `peltit-settings`, `peltit-secrets`, `peltit-redact`, `peltit-system`, `peltit-update` | Settings and folders, keyring, private names, the system, updates |
 | `probes`, `xtask` | Measurements, checks and release tools |
@@ -31,6 +33,14 @@ Rules that shape the code:
 2. The window takes the result and makes a step in the history of the project. The project holds only paths and settings.
 3. `Asset::sync` compares the project with the models in memory. After undo, redo or opening a project it takes models from a small cache or reads them again.
 4. The view draws into a texture only when something it depends on has changed, so a quiet window draws nothing.
+
+## How maps are baked
+
+1. The project keeps the settings; maps are made only when the user asks. `Asset::tend_bake` waits for the models and the UV, then starts a thread.
+2. `Baker` keeps the search trees of the last models, so another bake of the same models does not build them again. A map whose settings did not change is taken from the last result.
+3. The graphics card works in tiles, so a bake can be cancelled and the window stays alive. If it fails, the processor goes on and the report tells why. The processor is the reference: a test compares both for every map.
+4. The view and the Maps panel share one picture, prepared aside. Tangents for the view come from the same MikkTSpace code as those of the maps.
+5. Files are written next to their final name and renamed; the models and textures of the project are never written over.
 
 Meshes are in metres, right-handed, with Y up. Readers convert to that; exporters will convert back.
 

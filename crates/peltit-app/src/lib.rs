@@ -3,12 +3,17 @@
 //! The window of PeltIt: navigation, pages and what they share.
 
 mod asset;
+mod bake;
+mod bake_card;
+mod batch;
+mod brush;
 mod fonts;
 #[cfg(debug_assertions)]
 mod gallery;
 mod help;
 mod journal;
 mod layout;
+mod maps_view;
 mod measure;
 mod pages;
 mod parameters;
@@ -220,6 +225,8 @@ impl PeltItApp {
         }
         self.report_dialog(&ctx);
         self.project_dialogs(&ctx);
+        self.batch_dialog(&ctx);
+        self.overwrite_dialog(&ctx);
         self.update_dialog(&ctx);
         self.tour_offer(&ctx);
         self.tour_overlay(&ctx);

@@ -16,6 +16,7 @@ fn source(path: &Path) -> Source {
             z_up: true,
         }),
         repair: Some(Repair::default()),
+        reduce: None,
     }
 }
 
@@ -47,6 +48,8 @@ fn example(folder: &Path) -> Project {
         }),
     );
     project.set_uv(Some(settings()));
+    project.set_levels(Some(Levels::default()));
+    project.set_bake(Some(Bake::default()));
     project
 }
 
@@ -104,14 +107,14 @@ fn a_failed_save_leaves_the_old_file() {
 fn places_keep_their_nodes() {
     let mut project = example(Path::new("a"));
     let ids: Vec<u32> = project.nodes().iter().map(|n| n.id).collect();
-    assert_eq!(ids, [1, 2, 3, 4]);
+    assert_eq!(ids, [1, 2, 3, 4, 5, 6]);
     let changed = Source {
         repair: None,
         ..source(Path::new("b.obj"))
     };
     project.set_source(Slot::High, Some(changed.clone()));
     assert_eq!(project.source(Slot::High), Some(changed));
-    assert_eq!(project.nodes().len(), 3);
+    assert_eq!(project.nodes().len(), 5);
     project.set_source(Slot::High, Some(source(Path::new("c.obj"))));
     assert!(project.check().is_ok());
     // The unwrap goes on taking from the end of the Low-Poly.
@@ -129,6 +132,36 @@ fn places_keep_their_nodes() {
     project.set_source(Slot::High, None);
     project.set_source(Slot::Low, None);
     assert!(project.is_empty());
+}
+
+#[test]
+fn maps_take_from_all_models() {
+    let mut project = example(Path::new("a"));
+    let inputs = |p: &Project| {
+        let bake = p.nodes().iter().find(|n| matches!(n.op, Op::Bake { .. }));
+        bake.map(|n| n.inputs.len())
+    };
+    assert_eq!(inputs(&project), Some(2));
+    project.set_source(Slot::Cage, Some(source(Path::new("c.obj"))));
+    project.set_source(Slot::Decals, Some(source(Path::new("d.obj"))));
+    assert_eq!(inputs(&project), Some(4));
+    project.set_source(Slot::High, None);
+    project.set_levels(None);
+    project.set_uv(None);
+    assert!(project.check().is_ok());
+    // Losing a model does not lose how the maps are made.
+    assert_eq!(
+        (inputs(&project), project.bake()),
+        (Some(3), Some(&Bake::default()))
+    );
+    let reduced = Source {
+        reduce: Some(500),
+        ..source(Path::new("high.obj"))
+    };
+    project.set_source(Slot::Low, Some(reduced.clone()));
+    project.set_uv(Some(settings()));
+    assert_eq!(project.source(Slot::Low), Some(reduced));
+    assert!(project.check().is_ok() && project.bake().is_some() && project.uv().is_some());
 }
 
 #[test]
@@ -163,6 +196,9 @@ fn senseless_graphs_are_refused() {
         r#"{"format":1,"nodes":[{"id":1,"op":"model","slot":"low","path":"a","inputs":[2]}]}"#,
         r#"{"format":1,"nodes":[{"id":1,"op":"model","slot":"low","path":"a"},{"id":2,"op":"model","slot":"low","path":"a"}]}"#,
         r#"{"format":1,"nodes":[{"id":1,"op":"model","slot":"low","path":"a"},{"id":2,"op":"unwrap","size":0,"inputs":[1]}]}"#,
+        r#"{"format":1,"nodes":[{"id":1,"op":"model","slot":"low","path":"a"},{"id":2,"op":"bake","size":7,"inputs":[1]}]}"#,
+        r#"{"format":1,"nodes":[{"id":1,"op":"model","slot":"low","path":"a"},{"id":2,"op":"bake","inputs":[]}]}"#,
+        r#"{"format":1,"nodes":[{"id":1,"op":"model","slot":"low","path":"a"},{"id":2,"op":"levels","shares":[],"inputs":[1]}]}"#,
         r#"{"format":1,"nodes":[{"id":1,"op":"model","slot":"low","path":"a","frame":{"unit":-1.0,"z_up":true}}]}"#,
     ] {
         assert!(

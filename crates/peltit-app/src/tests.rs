@@ -281,7 +281,12 @@ fn model_file(dir: &std::path::Path, from: &str, name: &str) -> std::path::PathB
 fn wait(w: &mut Harness<'_, PeltItApp>) {
     let start = std::time::Instant::now();
     w.step();
-    while !w.state().asset.jobs.is_empty() || w.state().asset.uv.progress().is_some() {
+    while !w.state().asset.jobs.is_empty()
+        || w.state().asset.uv.progress().is_some()
+        || w.state().asset.bake.progress().is_some()
+        || w.state().asset.bake.writing
+        || w.state().asset.bake.batch.busy()
+    {
         assert!(start.elapsed().as_secs() < 60, "a job does not end");
         std::thread::sleep(std::time::Duration::from_millis(5));
         w.step();
@@ -660,6 +665,282 @@ fn an_atlas_holds_the_models_of_several_files() {
     assert_eq!(w.state().asset.visible().unwrap().scene.triangles(), alone);
 }
 
+/// Settings that a test does not wait long for.
+fn small_maps(w: &mut Harness<'_, PeltItApp>) {
+    let how = peltit_bake::Settings {
+        size: 256,
+        samples: 1,
+        padding: 4,
+        rays: 16,
+        cpu: true,
+        ..Default::default()
+    };
+    w.state_mut()
+        .asset
+        .history
+        .change(|p| p.set_bake(Some(how)));
+}
+
+/// Two actions make the maps: the files, and one button.
+#[test]
+fn a_dropped_pair_is_baked_by_one_button() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut w = window_in(dir.path());
+    let mut files = vec![
+        model_file(dir.path(), "model.stl", "crate_high.stl"),
+        model_file(dir.path(), "model.stl", "crate_low.stl"),
+    ];
+    let project = dir.path().join("crate.peltit");
+    open(&mut w, files.clone());
+    assert!(w.state().asset.model(Slot::Low).is_some());
+    small_maps(&mut w);
+    w.run();
+    w.get_all_by_label("Bake").next().unwrap().click();
+    w.step();
+    assert!(w.state().asset.bake.progress().is_some());
+    wait(&mut w);
+    let asset = &w.state().asset;
+    // STL has no UV, so it was unwrapped first.
+    assert!(asset.unwrapped().is_some());
+    let done = asset.fitting().unwrap().clone();
+    let total = done.baked(0).unwrap().report.total();
+    assert!(!done.draft && total.good() > 0.99, "{total:?}");
+    assert_eq!(asset.view.shading, peltit_render::Shading::Skin);
+    assert!(!asset.bake_is_stale());
+
+    // The maps are written; the second time the window asks.
+    let out = dir.path().join("maps");
+    std::fs::create_dir(&out).unwrap();
+    let ctx = w.ctx.clone();
+    w.state_mut().write_maps(&ctx, out.clone(), false);
+    wait(&mut w);
+    let mut names: Vec<String> = std::fs::read_dir(&out)
+        .unwrap()
+        .map(|f| f.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        ["crate_AO.png", "crate_Curvature.png", "crate_Normal.png"]
+    );
+    let image = peltit_texture::Image::read(&out.join("crate_Normal.png")).unwrap();
+    assert_eq!((image.width, image.channels), (256, 3));
+    w.state_mut().write_maps(&ctx, out.clone(), false);
+    w.run();
+    assert!(!w.state().asset.bake.writing);
+    std::fs::write(out.join("crate_AO.png"), "old").unwrap();
+    w.get_by_label("Cancel").click();
+    w.run();
+    assert_eq!(std::fs::read(out.join("crate_AO.png")).unwrap(), b"old");
+    w.state_mut().write_maps(&ctx, out.clone(), false);
+    w.run();
+    w.get_by_label("Replace").click();
+    w.step();
+    wait(&mut w);
+    assert!(std::fs::read(out.join("crate_AO.png")).unwrap().len() > 100);
+
+    // A change makes the maps old, undo makes them right again.
+    w.state_mut().asset.change_bake(|s| s.rays = 32);
+    assert!(w.state().asset.bake_is_stale());
+    w.state_mut().asset.undo(&ctx);
+    assert!(!w.state().asset.bake_is_stale());
+
+    // The project keeps how the maps are made.
+    w.state_mut().save_as(Some(project.clone()));
+    until(&mut w, |a| a.asset.history.is_saved());
+    let how = w.state().asset.history.now().bake().cloned();
+    files.push(project);
+    w.state_mut().open_files(&ctx, files.split_off(2));
+    w.step();
+    wait(&mut w);
+    assert_eq!(w.state().asset.history.now().bake().cloned(), how);
+    assert!(w.state().asset.bake.done.is_none());
+}
+
+#[test]
+fn a_stopped_bake_leaves_the_old_maps() {
+    let mut w = window([1440.0, 900.0], settings("en", "light"));
+    w.state_mut().asset = sample::baked(None, 1);
+    w.run();
+    let stamp = w.state().asset.fitting().unwrap().stamp;
+    w.state_mut().asset.change_bake(|s| s.size = 4096);
+    w.state_mut().asset.start_bake(false);
+    w.step();
+    w.step();
+    w.get_by_label("Stop").click();
+    w.step();
+    assert!(w.state().asset.bake.progress().is_none());
+    // Its answer comes later and changes nothing.
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    w.run();
+    let bake = &w.state().asset.bake;
+    assert_eq!(bake.done.as_ref().unwrap().stamp, stamp);
+    assert!(bake.trouble.is_none());
+}
+
+/// A Low-Poly out of the High-Poly, with levels that use its maps.
+#[test]
+fn a_low_poly_and_its_levels_come_from_the_high_poly() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut w = window_in(dir.path());
+    let high = dir.path().join("ball_high.glb");
+    let model = sample::baked(None, 0);
+    peltit_mesh::write::save(&high, &model.model(Slot::High).unwrap().scene).unwrap();
+    open(&mut w, vec![high]);
+    let whole = w.state().asset.model(Slot::High).unwrap().scene.triangles();
+    w.get_by_label("Make from the High-Poly").click();
+    w.step();
+    wait(&mut w);
+    let count = |w: &Harness<'_, PeltItApp>| {
+        let low = w.state().asset.model(Slot::Low).unwrap();
+        low.scene.triangles()
+    };
+    let first = count(&w);
+    assert!(first * 10 < whole && first > 100, "{first} of {whole}");
+    let ctx = w.ctx.clone();
+    w.state_mut().asset.make_low(&ctx, 1000);
+    w.step();
+    wait(&mut w);
+    assert!(count(&w).abs_diff(1000) < 60, "{}", count(&w));
+
+    small_maps(&mut w);
+    let levels = peltit_project::Levels {
+        shares: vec![0.5, 0.2],
+        bake: true,
+    };
+    let asset = &mut w.state_mut().asset;
+    asset.history.change(|p| p.set_levels(Some(levels)));
+    asset.start_bake(false);
+    w.step();
+    wait(&mut w);
+    let done = w.state().asset.fitting().unwrap().clone();
+    let sizes: Vec<usize> = done
+        .levels
+        .iter()
+        .map(|l| l.model.scene.triangles())
+        .collect();
+    assert!(sizes[0] > sizes[1] && sizes[1] > sizes[2], "{sizes:?}");
+    assert!(done.levels.iter().all(|l| l.baked.is_some()));
+    let out = bake::files(&done, dir.path(), "ball");
+    // Three maps and a mesh for each level.
+    assert_eq!(out.len(), 3 * 4);
+    bake::write(&done, &out).unwrap();
+    assert!(dir.path().join("ball_LOD2.glb").is_file());
+    assert!(dir.path().join("ball_LOD2_Normal.png").is_file());
+}
+
+/// One High-Poly, two files; one of them is no model.
+#[test]
+fn a_batch_goes_on_after_a_bad_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut w = window_in(dir.path());
+    let high = model_file(dir.path(), "model.glb", "crate_high.glb");
+    open(&mut w, vec![high]);
+    small_maps(&mut w);
+    let bad = dir.path().join("bad.obj");
+    std::fs::write(&bad, "f 1 2 3").unwrap();
+    let files = vec![
+        bad,
+        model_file(dir.path(), "model.glb", "one_low.glb"),
+        model_file(dir.path(), "model.stl", "two_low.stl"),
+    ];
+    let out = dir.path().join("out");
+    std::fs::create_dir(&out).unwrap();
+    let batch = &mut w.state_mut().asset.bake.batch;
+    batch.open = true;
+    batch.add(files);
+    batch.folder = Some(out.clone());
+    w.run();
+    w.get_by_label("Bake all").click();
+    w.step();
+    wait(&mut w);
+    let states: Vec<_> = w
+        .state()
+        .asset
+        .bake
+        .batch
+        .items
+        .iter()
+        .map(|i| &i.state)
+        .collect();
+    assert!(
+        matches!(
+            states[..],
+            [
+                batch::State::Failed(_),
+                batch::State::Done(_),
+                batch::State::Done(_)
+            ]
+        ),
+        "{states:?}"
+    );
+    assert!(out.join("one_Normal.png").is_file() && out.join("two_Normal.png").is_file());
+}
+
+/// The tour of baking by its real actions.
+#[test]
+fn the_baking_tour_leaves_the_project_alone() {
+    for language in ["en", "ru"] {
+        let mut w = window([960.0, 600.0], settings(language, "light"));
+        w.state_mut().start_tour(tour::Course::Bake);
+        let how = w.state().asset.history.now().bake().cloned().unwrap();
+        // Not every computer that runs the tests has a graphics card.
+        w.state_mut().asset.history.change(|p| {
+            p.set_bake(Some(peltit_bake::Settings {
+                size: 512,
+                cpu: true,
+                ..how
+            }));
+        });
+        w.run();
+        let missed = |w: &Harness<'_, PeltItApp>| {
+            let done = w.state().asset.fitting().unwrap();
+            done.baked(0).unwrap().report.total().missed
+        };
+        let mut left = Vec::new();
+        for step in 0..7 {
+            assert_eq!(w.state().tour.as_ref().unwrap().step, step);
+            let target = w.state().tour.as_ref().unwrap().target().unwrap();
+            let rect = tour::last_place(&w.ctx, target).unwrap();
+            assert!(
+                w.ctx.content_rect().contains_rect(rect),
+                "{target:?} {rect}"
+            );
+            if step == 4 {
+                paint_horn(&mut w, rect);
+            } else {
+                click(&mut w, rect.center());
+            }
+            wait(&mut w);
+            if [0, 2, 4].contains(&step) {
+                left.push(missed(&w));
+            }
+        }
+        assert!(left[0] > left[1] && left[1] > left[2], "{left:?}");
+        assert!(w.state().tour.is_none() && w.state().stash.is_none());
+        assert!(w.state().settings.tours["bake"].passed);
+        assert!(w.state().asset.history.now().is_empty());
+    }
+}
+
+/// Holds the brush on the horn of the ball of the tour.
+fn paint_horn(w: &mut Harness<'_, PeltItApp>, view: egui::Rect) {
+    let horn = glam::Vec3::new(0.35, 0.35, 0.87).normalize() * 0.5 + glam::Vec3::Y * 0.5;
+    let camera = w.state().asset.view.camera;
+    let (x, y) = (f64::from(view.width()), f64::from(view.height()));
+    let at = camera.project(horn.as_dvec3(), x, y).unwrap();
+    let at = view.center() + egui::vec2(at.x as f32, at.y as f32);
+    w.hover_at(at);
+    w.step();
+    w.drag_at(at);
+    for _ in 0..60 {
+        w.step();
+    }
+    assert!(w.state().asset.bake.progress().is_none());
+    w.drop_at(at);
+    w.step();
+}
+
 /// How long the window thinks about a frame with 100,000 triangles on the
 /// map: `cargo test --release -p peltit-app -- --ignored --nocapture uv_frames`.
 #[test]
@@ -888,6 +1169,32 @@ fn uv_view_pictures() {
     ]);
 }
 
+#[test]
+#[ignore = "draws pictures for a person to look at"]
+fn bake_pictures() {
+    use peltit_render::Shading;
+    draw_views(&[
+        ("bake-done", "ru", "dark", Shading::Skin),
+        ("bake-light", "en", "light", Shading::Skin),
+        ("bake-small", "ru", "light", Shading::Skin),
+        ("bake-heat", "ru", "light", Shading::Skin),
+        ("bake-brush", "ru", "dark", Shading::Skin),
+    ]);
+}
+
+/// The other half: each picture bakes, and tests run side by side.
+#[test]
+#[ignore = "draws pictures for a person to look at"]
+fn bake_pictures_more() {
+    use peltit_render::Shading;
+    draw_views(&[
+        ("bake-ao", "en", "dark", Shading::Skin),
+        ("bake-levels", "ru", "dark", Shading::Skin),
+        ("bake-tour", "ru", "light", Shading::Plain),
+        ("bake-batch", "ru", "light", Shading::Skin),
+    ]);
+}
+
 fn draw_views(shots: &[(&str, &str, &str, peltit_render::Shading)]) {
     let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/pictures");
     std::fs::create_dir_all(&out).unwrap();
@@ -895,8 +1202,10 @@ fn draw_views(shots: &[(&str, &str, &str, peltit_render::Shading)]) {
     for &(name, language, theme, shading) in shots {
         let settings = settings(language, theme);
         let mut w = Harness::builder()
-            .with_size(if name == "view-small" {
+            .with_size(if matches!(name, "view-small" | "bake-small") {
                 [960.0, 600.0]
+            } else if name == "bake-light" {
+                [1440.0, 3000.0]
             } else {
                 [1440.0, 900.0]
             })
@@ -966,6 +1275,61 @@ fn draw_views(shots: &[(&str, &str, &str, peltit_render::Shading)]) {
                 asset.move_islands(&[0], unwrap::Delta::shift(glam::Vec2::new(0.1, 0.1)));
                 w.step();
                 wait(&mut w);
+            }
+        } else if name.starts_with("bake-") {
+            let app = w.state_mut();
+            app.layouts.choose(layout::Preset::Baking.id());
+            let render = app.asset.view.render.clone();
+            let step = match name {
+                "bake-heat" => 2,
+                "bake-brush" => 4,
+                _ => 6,
+            };
+            app.asset = sample::baked(render, step);
+            app.asset.bake.shown = match name {
+                "bake-heat" | "bake-brush" => bake::Shown::Heat,
+                "bake-ao" => bake::Shown::Map(peltit_bake::Key::Map(peltit_bake::Map::Ao)),
+                _ => bake::Shown::Map(peltit_bake::Key::Map(peltit_bake::Map::Normal)),
+            };
+            if name == "bake-tour" {
+                app.settings.tours.entry("bake".into()).or_default().step = 2;
+                app.start_tour(tour::Course::Bake);
+            }
+            if name == "bake-levels" {
+                let levels = peltit_project::Levels::default();
+                app.asset.history.change(|p| p.set_levels(Some(levels)));
+                app.asset.start_bake(false);
+                w.step();
+                wait(&mut w);
+                w.state_mut().asset.bake.level = 3;
+                w.state_mut().asset.view.wires = true;
+            }
+            if name == "bake-batch" {
+                let batch = &mut w.state_mut().asset.bake.batch;
+                let files = [
+                    "sword_low.fbx",
+                    "shield_low.fbx",
+                    "helmet_low.glb",
+                    "boots.obj",
+                ];
+                batch.add(files.iter().map(Into::into).collect());
+                batch.items[0].state = batch::State::Done(1.0);
+                batch.items[1].state = batch::State::Failed(batch::Fault::Unwrap);
+                batch.items[2].state = batch::State::Works(0.4);
+                batch.folder = Some("D:/Game/Textures".into());
+                batch.open = true;
+            }
+            until(&mut w, |a| a.asset.bake.picture.is_some());
+            if name == "bake-light" {
+                for title in [
+                    "Rays",
+                    "AO, curvature and more",
+                    "Objects and materials",
+                    "Ready textures",
+                ] {
+                    w.get_all_by_label(title).next().unwrap().click();
+                    w.run();
+                }
             }
         } else if name == "uv-empty" {
             let app = w.state_mut();
@@ -1055,5 +1419,23 @@ fn pictures() {
             .unwrap()
             .save(dir.join(format!("{name}.png")))
             .unwrap();
+    }
+}
+
+/// The cards of the parameters fit the panel in the smallest window.
+#[test]
+fn the_parameters_fit_a_small_window() {
+    for language in ["en", "ru"] {
+        let mut w = window([960.0, 600.0], settings(language, "light"));
+        w.state_mut().layouts.choose(layout::Preset::Baking.id());
+        w.state_mut().asset = sample::baked(None, 1);
+        w.run();
+        let right = w.ctx.content_rect().right();
+        let wide: Vec<_> = w
+            .query_all(egui_kittest::kittest::By::new().predicate(|n| n.raw_bounds().is_some()))
+            .filter(|n| n.rect().left() > 780.0 && n.rect().right() > right + 0.5)
+            .map(|n| format!("{n:?}"))
+            .collect();
+        assert!(wide.is_empty(), "{wide:#?}");
     }
 }
