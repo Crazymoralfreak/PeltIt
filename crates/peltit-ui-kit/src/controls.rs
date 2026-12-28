@@ -1,0 +1,481 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The controls of the interface, made once: every screen and dialog is put
+//! together from these, so they look and answer the same everywhere.
+//! Each has its normal, hovered, pressed, focused and disabled state.
+
+use std::sync::Arc;
+
+use egui::{
+    Align2, Color32, CornerRadius, FontFamily, FontId, Id, Rect, Response, Role, Sense, Stroke,
+    StrokeKind, Ui, Vec2, Widget, WidgetInfo, vec2,
+};
+
+use crate::{CARD_RADIUS, Icon, Palette, RADIUS};
+
+/// The font family of headings and picked items. The window binds it to a
+/// semi-bold font; see [`strong`].
+pub const STRONG: &str = "strong";
+
+/// The semi-bold font, or the ordinary one where there is none.
+pub fn strong(ui: &Ui, size: f32) -> FontId {
+    let family = FontFamily::Name(STRONG.into());
+    if ui.fonts(|f| f.families().contains(&family)) {
+        FontId::new(size, family)
+    } else {
+        FontId::proportional(size)
+    }
+}
+
+fn slot() -> Id {
+    Id::unique("peltit-palette")
+}
+
+/// Makes `palette` the one the controls draw with; once per frame.
+pub fn set_palette(ctx: &egui::Context, palette: Palette) {
+    ctx.data_mut(|d| d.insert_temp(slot(), Arc::new(palette)));
+}
+
+/// The palette set by [`set_palette`].
+pub fn palette(ui: &Ui) -> Arc<Palette> {
+    ui.data(|d| d.get_temp(slot()))
+        .unwrap_or_else(|| Arc::new(crate::fallback_palette()))
+}
+
+/// The ring that shows where the keyboard is.
+fn focus_ring(ui: &Ui, p: &Palette, rect: Rect, radius: u8, response: &Response) {
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            rect.expand(2.0),
+            CornerRadius::same(radius.saturating_add(2)),
+            Stroke::new(2.0, p.accent),
+            StrokeKind::Outside,
+        );
+    }
+}
+
+/// From 0 to 1 while the pointer is over the control.
+fn hover(ui: &Ui, response: &Response) -> f32 {
+    ui.ctx()
+        .animate_bool_responsive(response.id.with("hover"), response.hovered())
+}
+
+/// What a button is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Plain,
+    /// The one main action of a screen or dialog.
+    Primary,
+    /// Destroys something.
+    Danger,
+    /// A quiet action next to others.
+    Ghost,
+    /// Leads further, like a link.
+    Link,
+}
+
+/// A button with a text and maybe an icon.
+#[must_use]
+pub struct Button {
+    text: String,
+    icon: Option<Icon>,
+    kind: Kind,
+}
+
+impl Button {
+    pub fn new(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            icon: None,
+            kind: Kind::Plain,
+        }
+    }
+
+    pub fn icon(mut self, icon: Icon) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
+    pub fn kind(mut self, kind: Kind) -> Self {
+        self.kind = kind;
+        self
+    }
+}
+
+impl Widget for Button {
+    fn ui(self, ui: &mut Ui) -> Response {
+        let p = palette(ui);
+        let (fill, over, ink, line) = match self.kind {
+            Kind::Plain => (p.control(), p.control_over(), p.text, p.divider()),
+            Kind::Primary => (p.accent, p.over(p.accent), p.on_accent, p.accent),
+            Kind::Danger => (p.danger, p.over(p.danger), p.ink_on(p.danger), p.danger),
+            Kind::Ghost => (
+                Color32::TRANSPARENT,
+                p.control(),
+                p.text,
+                Color32::TRANSPARENT,
+            ),
+            Kind::Link => (
+                Color32::TRANSPARENT,
+                p.control(),
+                p.accent,
+                Color32::TRANSPARENT,
+            ),
+        };
+        let font = match self.kind {
+            Kind::Plain | Kind::Ghost => FontId::proportional(13.0),
+            _ => strong(ui, 13.0),
+        };
+        let galley = ui.painter().layout_no_wrap(self.text.clone(), font, ink);
+        let icon = if self.icon.is_some() { 23.0 } else { 0.0 };
+        let size = vec2(galley.size().x + icon + 24.0, 34.0);
+        let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+        let enabled = ui.is_enabled();
+        response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, &self.text));
+        if ui.is_rect_visible(rect) {
+            let t = hover(ui, &response);
+            let pressed = response.is_pointer_button_down_on();
+            let rect = if pressed { rect.shrink(1.0) } else { rect };
+            ui.painter().rect(
+                rect,
+                CornerRadius::same(RADIUS),
+                fill.lerp_to_gamma(over, t),
+                Stroke::new(1.0, line),
+                StrokeKind::Inside,
+            );
+            let mut x = rect.left() + 12.0;
+            if let Some(i) = self.icon {
+                let box_ =
+                    Rect::from_center_size(egui::pos2(x + 8.0, rect.center().y), Vec2::splat(16.0));
+                i.paint(ui.painter(), box_, ink);
+                x += icon;
+            }
+            let y = rect.center().y - galley.size().y / 2.0;
+            ui.painter().galley(egui::pos2(x, y), galley, ink);
+            focus_ring(ui, &p, rect, RADIUS, &response);
+        }
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    }
+}
+
+/// A square button with an icon only. `label` is its tooltip and its name
+/// for screen readers.
+pub fn icon_button(ui: &mut Ui, icon: Icon, label: &str, on: bool) -> Response {
+    let p = palette(ui);
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::click());
+    let enabled = ui.is_enabled();
+    response.widget_info(|| WidgetInfo::selected(Role::Button, enabled, on, label));
+    if ui.is_rect_visible(rect) {
+        let t = hover(ui, &response);
+        let (fill, ink) = if on {
+            (p.soft(p.accent), p.ink_on_soft(p.accent))
+        } else {
+            (Color32::TRANSPARENT.lerp_to_gamma(p.control(), t), p.text)
+        };
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(RADIUS), fill);
+        icon.paint(ui.painter(), rect.shrink(7.0), ink);
+        focus_ring(ui, &p, rect, RADIUS, &response);
+    }
+    response.on_hover_text(label)
+}
+
+/// A line of the side navigation.
+pub fn nav_item(ui: &mut Ui, icon: Icon, label: &str, on: bool) -> Response {
+    let p = palette(ui);
+    let size = vec2(ui.available_width(), 36.0);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let enabled = ui.is_enabled();
+    response.widget_info(|| WidgetInfo::selected(Role::Tab, enabled, on, label));
+    if ui.is_rect_visible(rect) {
+        let t = hover(ui, &response);
+        let (fill, ink, font) = if on {
+            (p.soft(p.accent), p.ink_on_soft(p.accent), strong(ui, 14.0))
+        } else {
+            (
+                Color32::TRANSPARENT.lerp_to_gamma(p.control(), t),
+                p.text,
+                FontId::proportional(14.0),
+            )
+        };
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(RADIUS), fill);
+        let box_ = Rect::from_center_size(
+            egui::pos2(rect.left() + 19.0, rect.center().y),
+            Vec2::splat(18.0),
+        );
+        icon.paint(ui.painter(), box_, ink);
+        ui.painter().text(
+            egui::pos2(rect.left() + 38.0, rect.center().y),
+            Align2::LEFT_CENTER,
+            label,
+            font,
+            ink,
+        );
+        focus_ring(ui, &p, rect, RADIUS, &response);
+    }
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// An on/off switch with its label; returns whether it was changed.
+pub fn toggle(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
+    let p = palette(ui);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), FontId::proportional(14.0), p.text);
+    let size = vec2(galley.size().x + 50.0, 32.0);
+    let (rect, mut response) = ui.allocate_exact_size(size, Sense::click());
+    if response.clicked() {
+        *on = !*on;
+        response.mark_changed();
+    }
+    let enabled = ui.is_enabled();
+    response.widget_info(|| WidgetInfo::selected(Role::Switch, enabled, *on, label));
+    if ui.is_rect_visible(rect) {
+        let t = ui.ctx().animate_bool_responsive(response.id, *on);
+        let track = Rect::from_min_size(
+            egui::pos2(rect.left(), rect.center().y - 10.0),
+            vec2(38.0, 20.0),
+        );
+        ui.painter().rect(
+            track,
+            CornerRadius::same(10),
+            p.surface_sunken.lerp_to_gamma(p.accent, t),
+            Stroke::new(1.0, p.border.lerp_to_gamma(p.accent, t)),
+            StrokeKind::Inside,
+        );
+        let x = egui::lerp(track.left() + 10.0..=track.right() - 10.0, t);
+        ui.painter().circle_filled(
+            egui::pos2(x, track.center().y),
+            6.0,
+            p.border.lerp_to_gamma(p.on_accent, t),
+        );
+        let y = rect.center().y - galley.size().y / 2.0;
+        ui.painter()
+            .galley(egui::pos2(rect.left() + 50.0, y), galley, p.text);
+        focus_ring(ui, &p, track, 10, &response);
+    }
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// A short word on a tinted pill: a state or a count.
+pub fn badge(ui: &mut Ui, text: &str, tone: Color32) -> Response {
+    let p = palette(ui);
+    let ink = p.ink_on_soft(tone);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), strong(ui, 12.0), ink);
+    let (rect, response) = ui.allocate_exact_size(galley.size() + vec2(18.0, 6.0), Sense::hover());
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(10), p.soft(tone));
+    ui.painter().galley(rect.min + vec2(9.0, 3.0), galley, ink);
+    response.widget_info(|| WidgetInfo::labeled(Role::Label, true, text));
+    response
+}
+
+/// A titled card of a page.
+pub fn card<R>(ui: &mut Ui, title: &str, body: impl FnOnce(&mut Ui) -> R) -> R {
+    let p = palette(ui);
+    egui::Frame::new()
+        .fill(p.surface_raised)
+        .stroke(Stroke::new(1.0, p.divider()))
+        .corner_radius(CornerRadius::same(CARD_RADIUS))
+        .inner_margin(18)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            heading(ui, title, 15.0);
+            ui.add_space(8.0);
+            body(ui)
+        })
+        .inner
+}
+
+/// A heading of `size`.
+pub fn heading(ui: &mut Ui, text: &str, size: f32) -> Response {
+    let p = palette(ui);
+    let font = strong(ui, size);
+    ui.label(egui::RichText::new(text).font(font).color(p.text))
+}
+
+/// Text that explains, in the quiet colour.
+pub fn hint(ui: &mut Ui, text: &str) -> Response {
+    let p = palette(ui);
+    ui.label(egui::RichText::new(text).size(13.0).color(p.text_muted))
+}
+
+/// What a dialog asks to do with itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DialogAnswer {
+    Open,
+    /// Escape, the cross or a click beside the dialog.
+    Dismissed,
+}
+
+/// A dialog over a dimmed window: a title, a body that scrolls when it is
+/// long, and a line of buttons, the main one at the right.
+pub fn dialog(
+    ctx: &egui::Context,
+    id: &str,
+    title: &str,
+    close_label: &str,
+    body: impl FnOnce(&mut Ui),
+    footer: impl FnOnce(&mut Ui),
+) -> DialogAnswer {
+    let mut dismissed = false;
+    let room = ctx.content_rect();
+    let modal = egui::Modal::new(Id::unique(id))
+        .backdrop_color(Color32::from_black_alpha(115))
+        .frame(egui::Frame::NONE)
+        .show(ctx, |ui| {
+            let p = palette(ui);
+            egui::Frame::new()
+                .fill(p.surface_raised)
+                .stroke(Stroke::new(1.0, p.divider()))
+                .corner_radius(CornerRadius::same(CARD_RADIUS))
+                .shadow(egui::Shadow {
+                    offset: [0, 12],
+                    blur: 40,
+                    spread: 0,
+                    color: Color32::from_black_alpha(if p.dark { 140 } else { 56 }),
+                })
+                .show(ui, |ui| {
+                    ui.set_width(460.0_f32.min(room.width() - 48.0));
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    egui::Frame::new()
+                        .inner_margin(egui::Margin {
+                            left: 20,
+                            right: 12,
+                            top: 12,
+                            bottom: 6,
+                        })
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                heading(ui, title, 16.0);
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        dismissed |=
+                                            icon_button(ui, Icon::CLOSE, close_label, false)
+                                                .clicked();
+                                    },
+                                );
+                            });
+                        });
+                    egui::Frame::new()
+                        .inner_margin(egui::Margin::symmetric(20, 10))
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = 8.0;
+                            egui::ScrollArea::vertical()
+                                .max_height((room.height() - 220.0).max(80.0))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    body(ui);
+                                });
+                        });
+                    ui.add_space(8.0);
+                    let y = ui.cursor().top();
+                    ui.painter()
+                        .hline(ui.max_rect().x_range(), y, Stroke::new(1.0, p.divider()));
+                    egui::Frame::new()
+                        .inner_margin(egui::Margin::symmetric(20, 12))
+                        .show(ui, |ui| {
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                footer,
+                            );
+                        });
+                });
+        });
+    if modal.should_close() || dismissed {
+        DialogAnswer::Dismissed
+    } else {
+        DialogAnswer::Open
+    }
+}
+
+/// A card that shows a theme in its own colours and picks it.
+pub fn theme_card(ui: &mut Ui, theme: &Palette, name: &str, on: bool) -> Response {
+    let p = palette(ui);
+    let (rect, response) = ui.allocate_exact_size(vec2(132.0, 120.0), Sense::click());
+    let enabled = ui.is_enabled();
+    response.widget_info(|| WidgetInfo::selected(Role::RadioButton, enabled, on, name));
+    if ui.is_rect_visible(rect) {
+        let t = hover(ui, &response);
+        let sample = Rect::from_min_size(rect.min, vec2(132.0, 78.0));
+        let r = CornerRadius::same(RADIUS);
+        let painter = ui.painter();
+        painter.rect_filled(sample, r, theme.surface);
+        let side = Rect::from_min_max(
+            sample.min,
+            egui::pos2(sample.left() + 34.0, sample.bottom()),
+        );
+        painter.rect_filled(
+            side,
+            CornerRadius {
+                nw: RADIUS,
+                sw: RADIUS,
+                ne: 0,
+                se: 0,
+            },
+            theme.surface_raised,
+        );
+        let bar = |x: f32, y: f32, w: f32, h: f32, c: Color32| {
+            painter.rect_filled(
+                Rect::from_min_size(sample.min + vec2(x, y), vec2(w, h)),
+                CornerRadius::same(2),
+                c,
+            );
+        };
+        bar(7.0, 12.0, 20.0, 5.0, theme.accent);
+        bar(7.0, 23.0, 16.0, 4.0, theme.text_muted);
+        bar(7.0, 33.0, 18.0, 4.0, theme.text_muted);
+        bar(44.0, 12.0, 46.0, 6.0, theme.text);
+        bar(44.0, 25.0, 74.0, 4.0, theme.text_muted);
+        bar(44.0, 34.0, 60.0, 4.0, theme.text_muted);
+        bar(88.0, 56.0, 32.0, 12.0, theme.accent);
+        let line = if on {
+            Stroke::new(2.0, p.accent)
+        } else {
+            Stroke::new(1.0, p.divider().lerp_to_gamma(p.border, t))
+        };
+        painter.rect_stroke(sample, r, line, StrokeKind::Outside);
+        // A long name takes two lines instead of running into the next card.
+        let mut job = egui::text::LayoutJob::simple(
+            name.to_owned(),
+            if on {
+                strong(ui, 13.0)
+            } else {
+                FontId::proportional(13.0)
+            },
+            if on { p.accent } else { p.text },
+            sample.width(),
+        );
+        job.halign = egui::Align::Center;
+        let galley = painter.layout_job(job);
+        painter.galley(
+            egui::pos2(rect.center().x, sample.bottom() + 6.0),
+            galley,
+            p.text,
+        );
+        focus_ring(ui, &p, sample, RADIUS, &response);
+    }
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// A round swatch that picks a colour.
+pub fn swatch(ui: &mut Ui, colour: Color32, name: &str, on: bool) -> Response {
+    let p = palette(ui);
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::click());
+    let enabled = ui.is_enabled();
+    response.widget_info(|| WidgetInfo::selected(Role::RadioButton, enabled, on, name));
+    if ui.is_rect_visible(rect) {
+        let c = rect.center();
+        ui.painter().circle_filled(c, 11.0, colour);
+        if on {
+            ui.painter()
+                .circle_stroke(c, 15.0, Stroke::new(2.0, p.text));
+        }
+        focus_ring(ui, &p, rect, 18, &response);
+    }
+    response.on_hover_text(name)
+}

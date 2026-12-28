@@ -7,6 +7,7 @@
 //!                          every key is used, no text literals in the UI
 //! cargo xtask theme-check  no colour literals outside peltit-ui-kit
 //! cargo xtask files-check  the required files exist, sources carry SPDX
+//! cargo xtask icons        icon files of every size from icon.svg
 //! cargo xtask keygen <secret-key-file>
 //!                          new update signing key pair: the public key goes
 //!                          to crates/peltit-update/updater.pub, the secret
@@ -50,11 +51,12 @@ fn main() -> ExitCode {
         "i18n-check" => i18n_check(&root),
         "theme-check" => theme_check(&root),
         "files-check" => files_check(&root),
+        "icons" => icons(&root),
         "keygen" => keygen(&root, Path::new(&arg)),
         "sign" => sign(Path::new(&arg)),
         _ => {
             eprintln!(
-                "usage: cargo xtask <i18n-check | theme-check | files-check | keygen <file> | sign <file>>"
+                "usage: cargo xtask <i18n-check | theme-check | files-check | icons | keygen <file> | sign <file>>"
             );
             return ExitCode::from(2);
         }
@@ -234,6 +236,75 @@ fn theme_check(root: &Path) -> Vec<String> {
         }
     }
     problems
+}
+
+fn icons(root: &Path) -> Vec<String> {
+    let dir = root.join("crates/peltit/icons");
+    let svg = match fs::read(dir.join("icon.svg")) {
+        Ok(s) => s,
+        Err(e) => return vec![format!("icon.svg: {e}")],
+    };
+    let tree = match resvg::usvg::Tree::from_data(
+        &svg,
+        &resvg::usvg::Options::default(),
+        &resvg::usvg::Resolvers::default(),
+    ) {
+        Ok(t) => t,
+        Err(e) => return vec![format!("icon.svg: {e}")],
+    };
+    let mut problems = Vec::new();
+    for (name, size) in [
+        ("32x32.png", 32),
+        ("128x128.png", 128),
+        ("128x128@2x.png", 256),
+        ("512x512.png", 512),
+    ] {
+        match render_icon(&tree, size).map(|p| p.save_png(dir.join(name))) {
+            Some(Ok(())) => {}
+            _ => problems.push(format!("{name}: could not render")),
+        }
+    }
+    let mut ico = ico::IconDir::new(ico::ResourceType::Icon);
+    for size in [16, 24, 32, 48, 64, 128, 256] {
+        let Some(pixmap) = render_icon(&tree, size) else {
+            problems.push(format!("ico {size}: could not render"));
+            continue;
+        };
+        // tiny-skia keeps premultiplied alpha; ICO wants straight alpha.
+        let rgba: Vec<u8> = pixmap
+            .pixels()
+            .iter()
+            .flat_map(|p| {
+                let c = p.demultiply();
+                [c.red(), c.green(), c.blue(), c.alpha()]
+            })
+            .collect();
+        let image = ico::IconImage::from_rgba_data(size, size, rgba);
+        match ico::IconDirEntry::encode(&image) {
+            Ok(entry) => ico.add_entry(entry),
+            Err(e) => problems.push(format!("ico {size}: {e}")),
+        }
+    }
+    match fs::File::create(dir.join("icon.ico")) {
+        Ok(f) => {
+            if let Err(e) = ico.write(f) {
+                problems.push(format!("icon.ico: {e}"));
+            }
+        }
+        Err(e) => problems.push(format!("icon.ico: {e}")),
+    }
+    problems
+}
+
+fn render_icon(tree: &resvg::usvg::Tree, size: u32) -> Option<resvg::tiny_skia::Pixmap> {
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(size, size)?;
+    let scale = size as f32 / tree.size().width();
+    resvg::render(
+        tree,
+        resvg::tiny_skia::Transform::from_scale(scale, scale),
+        &mut pixmap.as_mut(),
+    );
+    Some(pixmap)
 }
 
 const B64: base64::engine::GeneralPurpose = base64::engine::general_purpose::STANDARD;

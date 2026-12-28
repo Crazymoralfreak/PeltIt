@@ -10,6 +10,8 @@
 //! high contrast themes) and the comparison colours for colour blindness.
 
 pub mod color;
+pub mod controls;
+mod icon;
 mod material;
 pub mod user;
 
@@ -19,6 +21,7 @@ use egui::{Color32, Stroke, Theme, ThemePreference, Visuals};
 use serde::{Deserialize, Serialize};
 
 pub use color::{contrast_ratio, parse_hex, to_hex};
+pub use icon::Icon;
 pub use material::{Sample, heat_colour, material_ball, material_colour};
 
 const BUILTIN_SOURCES: [&str; 6] = [
@@ -274,6 +277,56 @@ impl Palette {
         })
     }
 
+    /// The quiet line between parts of the window. In the high contrast
+    /// themes it is as strong as any border.
+    pub fn divider(&self) -> Color32 {
+        if self.high_contrast {
+            self.border
+        } else {
+            self.surface_raised.lerp_to_gamma(self.text, 0.15)
+        }
+    }
+
+    /// The fill of a plain button.
+    pub fn control(&self) -> Color32 {
+        self.surface_raised.lerp_to_gamma(self.text, 0.07)
+    }
+
+    /// The fill of a plain button under the pointer.
+    pub fn control_over(&self) -> Color32 {
+        self.surface_raised.lerp_to_gamma(self.text, 0.13)
+    }
+
+    /// A strong fill under the pointer.
+    pub fn over(&self, fill: Color32) -> Color32 {
+        fill.lerp_to_gamma(self.ink_on(fill), 0.12)
+    }
+
+    /// Black or white, whichever is easier to read on `fill`.
+    pub fn ink_on(&self, fill: Color32) -> Color32 {
+        if contrast_ratio(Color32::WHITE, fill) >= contrast_ratio(Color32::BLACK, fill) {
+            Color32::WHITE
+        } else {
+            Color32::BLACK
+        }
+    }
+
+    /// `tone` as a tint of a card: a picked line, a badge.
+    pub fn soft(&self, tone: Color32) -> Color32 {
+        self.surface_raised
+            .lerp_to_gamma(tone, if self.dark { 0.24 } else { 0.13 })
+    }
+
+    /// `tone` as text on [`Palette::soft`] of the same tone.
+    pub fn ink_on_soft(&self, tone: Color32) -> Color32 {
+        let min = if self.high_contrast {
+            HIGH_TEXT_CONTRAST
+        } else {
+            TEXT_CONTRAST
+        };
+        color::fit_accent(tone, &[self.soft(tone)], self.dark, min).0
+    }
+
     /// egui visuals built from this palette.
     pub fn visuals(&self) -> Visuals {
         let mut v = if self.dark {
@@ -284,7 +337,7 @@ impl Palette {
         let line = if self.high_contrast { 2.0 } else { 1.0 };
         v.panel_fill = self.surface;
         v.window_fill = self.surface_raised;
-        v.window_stroke = Stroke::new(line, self.border);
+        v.window_stroke = Stroke::new(line, self.divider());
         v.extreme_bg_color = self.surface_sunken;
         v.faint_bg_color = self.surface_raised;
         v.hyperlink_color = self.accent;
@@ -294,7 +347,7 @@ impl Palette {
         v.selection.stroke = Stroke::new(line, self.on_accent);
         v.widgets.noninteractive.bg_fill = self.surface;
         v.widgets.noninteractive.weak_bg_fill = self.surface;
-        v.widgets.noninteractive.bg_stroke = Stroke::new(line, self.border);
+        v.widgets.noninteractive.bg_stroke = Stroke::new(line, self.divider());
         v.widgets.noninteractive.fg_stroke = Stroke::new(line, self.text);
         for w in [
             &mut v.widgets.inactive,
@@ -451,23 +504,6 @@ impl SystemLook {
     }
 }
 
-/// Arrows, marks and signs such as ⌀ are not in the text font: the
-/// monospace one, which has them, stands behind it.
-fn add_symbol_font(ctx: &egui::Context) {
-    let mut fonts = egui::FontDefinitions::default();
-    let mono = fonts
-        .families
-        .get(&egui::FontFamily::Monospace)
-        .and_then(|names| names.first().cloned());
-    if let (Some(mono), Some(text)) = (
-        mono,
-        fonts.families.get_mut(&egui::FontFamily::Proportional),
-    ) {
-        text.push(mono);
-    }
-    ctx.set_fonts(fonts);
-}
-
 /// Corner radius of buttons, fields and segments.
 pub const RADIUS: u8 = 8;
 /// The tint that leaves a picture's own colours.
@@ -528,7 +564,6 @@ pub fn apply(
     system: SystemLook,
     extra: &[ThemeSpec],
 ) {
-    add_symbol_font(ctx);
     apply_shape(ctx);
     let find = |id: &str| extra.iter().chain(builtin_themes()).find(|t| t.id == id);
     let palette =
