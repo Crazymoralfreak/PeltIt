@@ -11,12 +11,89 @@ use peltit_graph::{Baked, Channel, Engine, Failure, Graph, Maps, Mode, Op};
 use peltit_mesh::Scene;
 use peltit_texture::{Image, unit};
 use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
+
+/// A change to a channel of a material, on the model only.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Adjust {
+    /// From 0 to 2; 1 changes nothing.
+    pub strength: f32,
+    pub invert: bool,
+}
+
+impl Default for Adjust {
+    fn default() -> Self {
+        Self {
+            strength: 1.0,
+            invert: false,
+        }
+    }
+}
+
+impl Adjust {
+    pub fn is_sound(&self) -> bool {
+        (0.0..=2.0).contains(&self.strength)
+    }
+
+    /// Puts the change before the end of `channel`.
+    fn apply(self, graph: &mut Graph, channel: Channel) {
+        let end = graph.output(channel);
+        let end = end.and_then(|n| Some((n.id, n.inputs.first().copied().flatten()?)));
+        let Some((end, mut last)) = end else {
+            return;
+        };
+        let at = [0.0; 2];
+        if channel == Channel::Normal {
+            if self.strength != 1.0 {
+                let level = graph.add(Op::Value { value: 0.5 }, &[], at);
+                let flat = Op::Normal {
+                    slope: Default::default(),
+                    strength: 0.0,
+                };
+                let flat = graph.add(flat, &[Some(level)], at);
+                let strength = self.strength;
+                let with = Op::Combine { strength };
+                last = graph.add(with, &[Some(flat), Some(last)], at);
+            }
+        } else {
+            let levels = |to, invert| Op::Levels {
+                from: 0.0,
+                to,
+                middle: 1.0,
+                invert,
+            };
+            if self.invert {
+                last = graph.add(levels(1.0, true), &[Some(last)], at);
+            }
+            if self.strength > 1.0 {
+                last = graph.add(levels(1.0 / self.strength, false), &[Some(last)], at);
+            } else if self.strength < 1.0 {
+                let value = graph.add(
+                    Op::Value {
+                        value: self.strength,
+                    },
+                    &[],
+                    at,
+                );
+                let with = Op::Blend {
+                    mode: Mode::Multiply,
+                    amount: 1.0,
+                };
+                last = graph.add(with, &[Some(last), Some(value)], at);
+            }
+        }
+        // The kinds are those that were joined there before.
+        let _ = graph.join(Some(last), end, 0);
+    }
+}
 
 /// A material and what it covers.
 pub struct Layer<'a> {
     pub graph: &'a Graph,
     pub times: [u32; 2],
     pub offset: [f32; 2],
+    pub adjust: &'a BTreeMap<Channel, Adjust>,
     /// By part and triangle; None covers all.
     pub on: Option<&'a (dyn Fn(u32, u32) -> bool + Sync)>,
 }
@@ -53,6 +130,9 @@ fn finished(layer: &Layer<'_>, has: &dyn Fn(Baked) -> bool) -> Graph {
                 }
             }
         }
+    }
+    for (channel, adjust) in layer.adjust {
+        adjust.apply(&mut graph, *channel);
     }
     let bakes = [
         (
@@ -232,7 +312,9 @@ pub fn wear(
     // What lies under a material that covers all is not seen.
     let first = layers.iter().rposition(|l| l.on.is_none()).unwrap_or(0);
     let bare = Graph::default();
+    let none = BTreeMap::new();
     let ground = Layer {
+        adjust: &none,
         graph: &bare,
         times: [1, 1],
         offset: [0.0; 2],

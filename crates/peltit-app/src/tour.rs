@@ -70,6 +70,11 @@ pub enum Target {
     View,
     Bake,
     Maps,
+    Shelf,
+    Light,
+    MaterialCard,
+    WriteTextures,
+    Flow,
 }
 
 /// What finishes a step.
@@ -202,6 +207,11 @@ impl Step {
             Target::View => ("tour-paint", "tour-paint-text"),
             Target::Bake => ("tour-bake", "tour-bake-text"),
             Target::Maps => ("tour-maps", "tour-maps-text"),
+            Target::Shelf => ("tour-shelf", "tour-shelf-text"),
+            Target::Light => ("tour-light", "tour-light-text"),
+            Target::MaterialCard => ("tour-material", "tour-material-text"),
+            Target::Flow => ("tour-flow", "tour-flow-text"),
+            Target::WriteTextures => ("tour-textures", "tour-textures-text"),
         }
     }
 }

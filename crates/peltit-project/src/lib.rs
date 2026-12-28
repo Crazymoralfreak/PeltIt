@@ -12,12 +12,12 @@
 mod file;
 mod history;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use peltit_bake::Settings as Bake;
-use peltit_graph::Graph;
-use peltit_material::Scheme;
+use peltit_graph::{Channel, Graph};
+use peltit_material::{Adjust, Scheme};
 use peltit_mesh::{Frame, Repair};
 use peltit_uv::Settings;
 use serde::{Deserialize, Serialize};
@@ -120,6 +120,8 @@ pub struct Worn {
     pub times: [u32; 2],
     #[serde(default)]
     pub offset: [f32; 2],
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub adjust: BTreeMap<Channel, Adjust>,
     #[serde(default)]
     pub hidden: bool,
 }
@@ -159,12 +161,14 @@ impl Worn {
             on,
             times: once(),
             offset: [0.0; 2],
+            adjust: BTreeMap::new(),
             hidden: false,
         }
     }
 
     fn check(&self) -> Result<(), String> {
-        let times = self.times.iter().all(|t| (1..=512).contains(t));
+        let adjust = self.adjust.values().all(Adjust::is_sound);
+        let times = adjust && self.times.iter().all(|t| (1..=512).contains(t));
         if !times || !self.offset.iter().all(|o| (0.0..=1.0).contains(o)) {
             return Err(format!("the material {} has senseless numbers", self.name));
         }

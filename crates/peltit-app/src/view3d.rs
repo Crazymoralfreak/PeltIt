@@ -10,12 +10,14 @@ use glam::{DVec2, Vec3};
 use peltit_i18n::Localizer;
 use peltit_mesh::Fault;
 use peltit_project::Slot;
-use peltit_render::{Camera, Line, Look, Shading, StandardView, Surface, View, Viewport, pick};
+use peltit_render::{
+    Camera, Line, Look, Shading, Skin, StandardView, Surface, View, Viewport, pick,
+};
 use peltit_ui_kit::controls::{self, Button};
 use peltit_ui_kit::{Icon, Palette};
 
 use crate::asset::Asset;
-use crate::bake::{Picture, Shown};
+use crate::bake::Shown;
 use crate::unwrap::{Place, Unwrapped, Uv};
 use crate::{brush, maps_view};
 
@@ -27,7 +29,7 @@ struct Gpu {
     /// The seams and the edge under the pointer on the card.
     lines: Option<Drawn>,
     /// The map on the card.
-    skin: Option<Arc<Picture>>,
+    skin: Option<Arc<Skin>>,
     texture: Option<egui::TextureId>,
     /// The model does not fit into one buffer of the card.
     too_large: bool,
@@ -141,7 +143,7 @@ impl View3d {
         if let Some(skin) = asset.skin
             && !gpu.skin.as_ref().is_some_and(|s| Arc::ptr_eq(s, skin))
         {
-            gpu.viewport.set_skin(device, queue, Some(&skin.skin));
+            gpu.viewport.set_skin(device, queue, Some(skin));
             gpu.skin = Some(Arc::clone(skin));
         } else if asset.skin.is_none() && gpu.skin.take().is_some() {
             gpu.viewport.set_skin(device, queue, None);
@@ -218,7 +220,7 @@ impl View3d {
         egui::Popup::menu(&shading).show(|ui| {
             ui.set_width(200.0);
             for s in Shading::ALL {
-                if s == Shading::Skin && !asset.baked {
+                if s == Shading::Skin && !asset.baked || s == Shading::Material && !asset.worn {
                     continue;
                 }
                 if controls::menu_item(ui, &tr.tr(shading_key(s)), self.shading == s).clicked() {
@@ -255,6 +257,82 @@ impl View3d {
     }
 }
 
+fn place_key(place: peltit_render::Place) -> &'static str {
+    use peltit_render::Place;
+    match place {
+        Place::Studio => "light-studio",
+        Place::Sunset => "light-sunset",
+        Place::Garage => "light-garage",
+        Place::Grey => "light-grey",
+        Place::Outdoor => "light-outdoor",
+    }
+}
+
+impl View3d {
+    /// The light of the material, and the line between before and after.
+    fn light(&mut self, ui: &mut Ui, tr: &Localizer) {
+        let button = Button::new(tr.tr(place_key(self.place))).icon(Icon::LIGHT);
+        let button = ui.add(button).on_hover_text(tr.tr("light-title"));
+        crate::tour::mark(&button, crate::tour::Target::Light);
+        egui::Popup::menu(&button)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| {
+                ui.set_width(220.0);
+                for place in peltit_render::Place::ALL {
+                    let on = place == self.place;
+                    if controls::menu_item(ui, &tr.tr(place_key(place)), on).clicked() {
+                        self.place = place;
+                    }
+                }
+                ui.separator();
+                let label = controls::hint(ui, &tr.tr("light-turn")).id;
+                let mut turn = self.turn.to_degrees();
+                let slider = egui::Slider::new(&mut turn, 0.0..=360.0).suffix("°");
+                let slider = slider.max_decimals(0);
+                if ui.add(slider).labelled_by(label).changed() {
+                    self.turn = turn.to_radians();
+                }
+            });
+        let on = self.split.is_some();
+        let compare = controls::icon_button(ui, Icon::COMPARE, &tr.tr("view-split"), on);
+        if compare.clicked() {
+            self.split = if on { None } else { Some(0.5) };
+        }
+    }
+
+    /// The handle on the line between before and after.
+    fn split_line(&mut self, ui: &mut Ui, rect: Rect, tr: &Localizer, p: &Palette) {
+        let Some(split) = self.split.filter(|_| self.shading == Shading::Material) else {
+            return;
+        };
+        let x = rect.left() + rect.width() * split;
+        let id = ui.scope_id().with("split");
+        let grip = Rect::from_center_size(egui::pos2(x, rect.center().y), vec2(28.0, 28.0));
+        let response = ui.interact(grip, id, Sense::click_and_drag());
+        let percent = f64::from(split * 100.0);
+        let name = tr.tr("view-split");
+        response.widget_info(|| egui::WidgetInfo::slider(true, percent, &name));
+        let mut moved = response.drag_delta().x / rect.width().max(1.0);
+        if response.has_focus() {
+            let step = |i: &mut egui::InputState, k| i.consume_key(egui::Modifiers::NONE, k);
+            ui.input_mut(|i| {
+                moved += f32::from(step(i, egui::Key::ArrowRight)) * 0.05;
+                moved -= f32::from(step(i, egui::Key::ArrowLeft)) * 0.05;
+            });
+        }
+        if moved != 0.0 {
+            self.split = Some((split + moved).clamp(0.02, 0.98));
+            ui.ctx().request_repaint();
+        }
+        let line = egui::Stroke::new(2.0, p.accent);
+        ui.painter().vline(x, rect.y_range(), line);
+        ui.painter()
+            .circle(grip.center(), 13.0, p.surface_raised, line);
+        Icon::COMPARE.paint(ui.painter(), grip.shrink(6.0), p.text);
+        response.on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+    }
+}
+
 /// The model, the stamp of its seams, and the edge under the pointer.
 type Drawn = (u64, u64, Option<(usize, peltit_uv::Edge)>);
 
@@ -262,9 +340,11 @@ struct AssetView<'a> {
     model: Option<&'a crate::asset::Model>,
     /// While the seams are shown and edited.
     cutting: Option<&'a Uv>,
-    skin: Option<&'a Arc<Picture>>,
+    skin: Option<&'a Arc<Skin>>,
     /// There are maps to put on it.
     baked: bool,
+    /// There are materials on it.
+    worn: bool,
 }
 
 impl<'a> AssetView<'a> {
@@ -273,8 +353,14 @@ impl<'a> AssetView<'a> {
         Self {
             model: asset.visible(),
             cutting: cutting.then_some(&asset.uv),
-            skin: asset.bake.picture.as_ref().filter(|_| baked),
+            skin: if asset.view.shading == Shading::Material {
+                asset.dress.skin().filter(|_| asset.shown == Slot::Low)
+            } else {
+                let picture = asset.bake.picture.as_ref().filter(|_| baked);
+                picture.map(|p| &p.skin)
+            },
             baked,
+            worn: asset.shown == Slot::Low && !asset.worn().is_empty(),
         }
     }
 }
@@ -436,6 +522,16 @@ pub fn show(ui: &mut Ui, asset: &mut Asset, tr: &Localizer) {
             });
         }
     }
+    crate::shelf::drop_on(ui, &response, asset, tr, |at, asset| {
+        let model = asset.visible()?;
+        let at = at - rect.center();
+        let (from, along) = view.camera.ray(
+            DVec2::new(f64::from(at.x), f64::from(at.y)),
+            f64::from(rect.width()),
+            f64::from(rect.height()),
+        );
+        pick(&model.scene, from, along).map(|h| (h.part, h.triangle))
+    });
     if cutting {
         cut_seams(ui, &response, asset, under);
     }
@@ -444,6 +540,7 @@ pub fn show(ui: &mut Ui, asset: &mut Asset, tr: &Localizer) {
     }
     let model = AssetView::new(asset, cutting);
     view.paint(ui, rect, &model, &p);
+    view.split_line(ui, rect, tr, &p);
     if brushing {
         let at = response.interact_pointer_pos().or(response.hover_pos());
         let at = at.zip(under.map(|u| u.2));
@@ -460,6 +557,9 @@ pub fn show(ui: &mut Ui, asset: &mut Asset, tr: &Localizer) {
                 let seams = controls::icon_button(ui, Icon::SEAM, &tr.tr("view-seams"), cutting);
                 crate::tour::mark(&seams, crate::tour::Target::Seams);
                 switch = seams.clicked();
+            }
+            if view.shading == Shading::Material {
+                view.light(ui, tr);
             }
             if model.baked {
                 maps = map_tools(ui, asset, view.shading, tr);

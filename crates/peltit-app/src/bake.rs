@@ -69,7 +69,7 @@ impl Finished {
     }
 
     /// The place of the level whose maps level `i` uses.
-    fn owner(&self, i: usize) -> usize {
+    pub fn owner(&self, i: usize) -> usize {
         let own = self.levels.get(i).is_some_and(|l| l.baked.is_some());
         if own { i } else { 0 }
     }
@@ -278,7 +278,7 @@ type Subject = (u64, usize, Shown);
 /// A map ready for the screen.
 pub struct Picture {
     pub of: Subject,
-    pub skin: Skin,
+    pub skin: Arc<Skin>,
 }
 
 impl Picture {
@@ -312,7 +312,10 @@ impl Picture {
             _ => Coat::Flat,
         };
         let skin = Skin::new(coat, size, tiles.collect())?;
-        Some(Self { of, skin })
+        Some(Self {
+            of,
+            skin: Arc::new(skin),
+        })
     }
 }
 
@@ -338,6 +341,8 @@ struct Job {
 pub struct Overwrite {
     pub folder: PathBuf,
     pub count: usize,
+    /// The textures of the materials, not the baked maps.
+    pub textures: bool,
 }
 
 pub struct Bake {
@@ -714,7 +719,7 @@ impl Asset {
 
     /// The name of the files of the maps: that of the Low-Poly without what
     /// tells its place.
-    fn maps_name(&self) -> String {
+    pub(crate) fn maps_name(&self) -> String {
         let source = self.history.now().source(Slot::Low);
         source.map_or_else(String::new, |s| asset_name(&s.path))
     }
@@ -732,6 +737,11 @@ impl Asset {
             out.extend(how.decal.color.clone());
             out.extend(how.decal.normal.clone());
         }
+        let nodes = project.materials().iter().flat_map(|l| &l.graph.nodes);
+        out.extend(nodes.filter_map(|n| match &n.op {
+            peltit_graph::Op::Image { path, .. } => Some(path.clone()),
+            _ => None,
+        }));
         out
     }
 }
@@ -839,9 +849,12 @@ fn real(file: &Path) -> PathBuf {
 }
 
 /// The first of `files` that is one of `read`.
-pub fn own_file<'a>(files: &'a [(PathBuf, Content)], read: &[PathBuf]) -> Option<&'a PathBuf> {
+pub fn own_file<'a>(
+    mut files: impl Iterator<Item = &'a PathBuf>,
+    read: &[PathBuf],
+) -> Option<&'a PathBuf> {
     let read: Vec<PathBuf> = read.iter().map(|f| real(f)).collect();
-    files.iter().map(|f| &f.0).find(|f| read.contains(&real(f)))
+    files.find(|f| read.contains(&real(f)))
 }
 
 impl PeltItApp {
@@ -851,7 +864,7 @@ impl PeltItApp {
             return;
         };
         let files = files(&done, &folder, &self.asset.maps_name());
-        if let Some(own) = own_file(&files, &self.asset.read_files()) {
+        if let Some(own) = own_file(files.iter().map(|f| &f.0), &self.asset.read_files()) {
             let file = file_name(own);
             let text = self.tr.tr_args("bake-write-own", &[("file", &file)]);
             self.say(Weight::Error, text);
@@ -859,7 +872,11 @@ impl PeltItApp {
         }
         let count = files.iter().filter(|f| f.0.exists()).count();
         if count > 0 && !sure {
-            self.asset.bake.overwrite = Some(Overwrite { folder, count });
+            self.asset.bake.overwrite = Some(Overwrite {
+                folder,
+                count,
+                textures: false,
+            });
             return;
         }
         self.asset.bake.writing = true;
@@ -875,6 +892,7 @@ impl PeltItApp {
 
     pub(crate) fn maps_written(&mut self, folder: &Path, result: Result<usize, String>) {
         self.asset.bake.writing = false;
+        self.asset.dress.writing = false;
         match result {
             Ok(count) => {
                 let (count, name) = (count.to_string(), file_name(folder));
@@ -901,7 +919,7 @@ impl PeltItApp {
             return;
         };
         let tr = &self.tr;
-        let folder = ask.folder.clone();
+        let (folder, textures) = (ask.folder.clone(), ask.textures);
         let text = tr.tr_args(
             "bake-overwrite-text",
             &[
@@ -928,7 +946,9 @@ impl PeltItApp {
         if yes || no || answer == DialogAnswer::Dismissed {
             self.asset.bake.overwrite = None;
         }
-        if yes {
+        if yes && textures {
+            self.write_textures(ctx, folder, true);
+        } else if yes {
             self.write_maps(ctx, folder, true);
         }
     }
@@ -974,6 +994,7 @@ impl PeltItApp {
         };
         match ask {
             Ask::Maps => self.write_maps(ctx, first, false),
+            Ask::Textures => self.write_textures(ctx, first, false),
             Ask::Transfers(from) => self.asset.change_bake(|s| {
                 let new = files.into_iter().map(|path| transfer(path, from));
                 s.transfers.extend(new);
@@ -983,7 +1004,15 @@ impl PeltItApp {
             Ask::DecalNormal => self.asset.change_bake(|s| s.decal.normal = Some(first)),
             Ask::BatchFiles => self.asset.bake.batch.add(files),
             Ask::BatchFolder => self.asset.bake.batch.folder = Some(first),
-            Ask::Models(_) | Ask::More | Ask::Export => {}
+            Ask::NodeImage(node) => self.asset.node_image(node, first),
+            Ask::ChannelImage(channel) => self.asset.channel_image(channel, first),
+            Ask::Models(_)
+            | Ask::More
+            | Ask::Export
+            | Ask::Materials
+            | Ask::MaterialFolder
+            | Ask::Photo
+            | Ask::MaterialAs => {}
         }
     }
 }

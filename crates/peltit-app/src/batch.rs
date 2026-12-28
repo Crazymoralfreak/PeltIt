@@ -168,7 +168,7 @@ fn one(
     let mut read = common.read.clone();
     read.push(path.to_owned());
     let there = files.iter().map(|f| &f.0).find(|f| f.exists());
-    let taken = own_file(&files, &read).or(there.filter(|_| !common.replace));
+    let taken = own_file(files.iter().map(|f| &f.0), &read).or(there.filter(|_| !common.replace));
     if let Some(file) = taken {
         return Err(Fault::Exists(file_name(file)));
     }

@@ -361,7 +361,9 @@ fn each_part_wears_its_own_material_over_the_baked_maps() {
     };
     let (red, blue) = (coloured([1.0, 0.0, 0.0]), coloured([0.0, 0.0, 1.0]));
     let right = |_: u32, t: u32| t >= 2;
+    let mut adjust = std::collections::BTreeMap::new();
     let layer = |graph, on| Layer {
+        adjust: &adjust,
         graph,
         times: [1, 1],
         offset: [0.0; 2],
@@ -396,6 +398,29 @@ fn each_part_wears_its_own_material_over_the_baked_maps() {
     let base = &maps[&Channel::BaseColor];
     assert_eq!(base.pixel(20, 50), [32768; 3]);
     assert_eq!(base.pixel(75, 50), [0, 0, 65535]);
+    // Half as strong and upside down, which is then under the shadow.
+    let changed = Adjust {
+        strength: 0.5,
+        invert: true,
+    };
+    adjust.insert(Channel::BaseColor, changed);
+    let layers = [Layer {
+        adjust: &adjust,
+        graph: &red,
+        times: [2, 1],
+        offset: [0.5, 0.0],
+        on: None,
+    }];
+    let maps = wear(&mut engine, &layers, &scene, (0, 16, 0), &has, &|| true).unwrap();
+    assert_eq!(maps[&Channel::BaseColor].pixel(3, 3), [0, 32768, 32768]);
+    adjust.clear();
+    let layer = |graph, on| Layer {
+        adjust: &adjust,
+        graph,
+        times: [1, 1],
+        offset: [0.0; 2],
+        on,
+    };
     // A fault names its layer.
     let mut broken = blue.clone();
     let end = Op::Output {

@@ -14,6 +14,7 @@ use peltit_project::{History, Slot, Source};
 use peltit_render::{Shading, Surface};
 
 use crate::bake::{Bake, Finished, Picture};
+use crate::dress::{self, Dress, Dressed};
 use crate::journal::{Event, Level};
 use crate::unwrap::{Unwrapped, Uv};
 use crate::view3d::View3d;
@@ -183,6 +184,7 @@ pub enum News {
     Unwrapped(u64, Box<Result<Unwrapped, peltit_uv::Error>>),
     Baked(u64, Box<Result<Finished, peltit_bake::Error>>),
     Picture(Arc<Picture>),
+    Dressed(u64, Box<Result<Dressed, dress::Fault>>),
     /// The folder of the maps, and how many files are in it now.
     MapsWritten(PathBuf, Result<usize, String>),
     /// None in place of an item: the batch has ended.
@@ -222,10 +224,22 @@ pub enum Ask {
     Export,
     /// The folder to write the maps to.
     Maps,
+    /// The folder to write the textures of the materials to.
+    Textures,
     /// Textures to bring to the new UV.
     Transfers(peltit_bake::From),
     DecalColor,
     DecalNormal,
+    /// Files, a folder or a photo for the library of materials.
+    Materials,
+    MaterialFolder,
+    Photo,
+    /// Where to write the material that is picked in the library.
+    MaterialAs,
+    /// An image for a node, or for a new one on the canvas.
+    NodeImage(Option<u32>),
+    /// An image for a channel of the picked material on the model.
+    ChannelImage(peltit_graph::Channel),
     /// Low-Polys to bake one after another, and the folder for their maps.
     BatchFiles,
     BatchFolder,
@@ -247,6 +261,7 @@ pub struct Asset {
     pub view: View3d,
     pub uv: Uv,
     pub bake: Bake,
+    pub dress: Dress,
     pub ask: Option<Ask>,
     pub news: (Sender<News>, Receiver<News>),
 }
@@ -266,6 +281,7 @@ impl Default for Asset {
             view: View3d::default(),
             uv: Uv::default(),
             bake: Bake::default(),
+            dress: Dress::default(),
             ask: None,
             news: channel(),
         }
@@ -308,10 +324,12 @@ impl Asset {
         match &self.proposal {
             Some(p) if p.slot == self.shown => Some(&p.model),
             _ if self.shown == Slot::Low => {
-                let dressed = self.view.shading == Shading::Skin || self.bake.level > 0;
+                let material = self.view.shading == Shading::Material;
+                let dressed = material || self.view.shading == Shading::Skin || self.bake.level > 0;
                 let level = self.fitting().filter(|_| dressed);
                 let level = level.and_then(|d| d.levels.get(self.bake.level));
-                level.map(|l| &l.model).or_else(|| self.low())
+                let worn = || self.dress.model(self.low()?).filter(|_| material);
+                level.map(|l| &l.model).or_else(worn).or_else(|| self.low())
             }
             _ => self.model(self.shown),
         }
@@ -738,6 +756,10 @@ impl PeltItApp {
                         self.asset.share(ctx, more);
                     }
                 }
+                News::Picked(
+                    files,
+                    ask @ (Ask::Materials | Ask::MaterialFolder | Ask::Photo | Ask::MaterialAs),
+                ) => self.shelf.picked(ctx, files, ask),
                 News::Picked(files, Ask::Models(slot)) => self.open_models(ctx, files, slot),
                 News::Picked(files, ask) => self.maps_picked(ctx, files, ask),
                 News::Unwrapped(job, result) => self.asset.uv_news(job, *result),
@@ -746,6 +768,7 @@ impl PeltItApp {
                         self.note(event);
                     }
                 }
+                News::Dressed(job, result) => self.asset.dress_news(job, *result),
                 News::Picture(picture) => self.asset.picture_news(picture),
                 News::MapsWritten(folder, result) => self.maps_written(&folder, result),
                 News::Batch(job, item) => self.asset.bake.batch.news(job, item),
@@ -776,6 +799,7 @@ impl PeltItApp {
         }
         self.asset.tend_uv(ctx);
         self.asset.tend_bake(ctx);
+        self.asset.tend_dress(ctx);
     }
 
     fn model_read(
@@ -836,6 +860,13 @@ impl PeltItApp {
 
     /// Opens what was dropped or named at the start: models and a project.
     pub(crate) fn open_files(&mut self, ctx: &egui::Context, files: Vec<PathBuf>) {
+        let (materials, files): (Vec<_>, Vec<_>) = files
+            .into_iter()
+            .partition(|f| crate::shelf::is_material(f));
+        if !materials.is_empty() {
+            self.layouts.open(crate::layout::Panel::Materials);
+            self.shelf.take(ctx, materials);
+        }
         let is_project = |p: &PathBuf| {
             p.extension()
                 .is_some_and(|e| e.eq_ignore_ascii_case(peltit_project::EXTENSION))
@@ -960,8 +991,16 @@ impl PeltItApp {
         }
         let dialog = rfd::AsyncFileDialog::new().set_parent(frame);
         let (send, wake) = (self.asset.news.0.clone(), ctx.clone());
-        if matches!(ask, Ask::Maps | Ask::BatchFolder) {
-            let folder = dialog.set_title(self.tr.tr("bake-folder")).pick_folder();
+        if matches!(
+            ask,
+            Ask::Maps | Ask::Textures | Ask::BatchFolder | Ask::MaterialFolder
+        ) {
+            let title = if ask == Ask::MaterialFolder {
+                self.tr.tr("shelf-import-folder")
+            } else {
+                self.tr.tr("bake-folder")
+            };
+            let folder = dialog.set_title(title).pick_folder();
             std::thread::spawn(move || {
                 if let Some(folder) = pollster::block_on(folder) {
                     let _ = send.send(News::Picked(vec![folder.path().to_owned()], ask));
@@ -970,8 +1009,35 @@ impl PeltItApp {
             });
             return;
         }
-        let images = matches!(ask, Ask::Transfers(_) | Ask::DecalColor | Ask::DecalNormal);
-        let dialog = if images {
+        if ask == Ask::MaterialAs {
+            let name = self.shelf.picked_name(&self.tr).unwrap_or_default();
+            let file = dialog
+                .set_title(self.tr.tr("shelf-export"))
+                .set_file_name(format!("{name}.peltmat"))
+                .add_filter("PeltIt", &["peltmat"])
+                .save_file();
+            std::thread::spawn(move || {
+                if let Some(file) = pollster::block_on(file) {
+                    let _ = send.send(News::Picked(vec![file.path().to_owned()], ask));
+                    wake.request_repaint();
+                }
+            });
+            return;
+        }
+        let images = matches!(
+            ask,
+            Ask::Transfers(_)
+                | Ask::DecalColor
+                | Ask::DecalNormal
+                | Ask::Photo
+                | Ask::ChannelImage(_)
+                | Ask::NodeImage(_)
+        );
+        let dialog = if ask == Ask::Materials {
+            dialog
+                .set_title(self.tr.tr("shelf-import-files"))
+                .add_filter(self.tr.tr("shelf-files"), &crate::shelf::FILES)
+        } else if images {
             dialog
                 .set_title(self.tr.tr("image-open"))
                 .add_filter(self.tr.tr("image-files"), &peltit_texture::EXTENSIONS)

@@ -1198,6 +1198,21 @@ impl Scenery<'_> {
                 }
             }
         }
+        // Where no ray hit, the maps say nothing: black there would be a
+        // stain on every material.
+        for (m, image) in self.maps.iter().zip(&mut images) {
+            let calm = match m {
+                Map::Ao | Map::Cavity | Map::Thickness => u16::MAX,
+                Map::Curvature => unit(0.5),
+                _ => continue,
+            };
+            let pixels = image.data.par_iter_mut().zip(&heat);
+            pixels.for_each(|(v, h)| {
+                if *h == MISS {
+                    *v = calm;
+                }
+            });
+        }
         grow(&mut images, &heat, width, s.padding);
         Ok(Tile {
             number,

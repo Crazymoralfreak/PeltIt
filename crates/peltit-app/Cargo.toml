@@ -23,7 +23,9 @@ jiff = "1.1.1"
 memory-stats = "1.2.0"
 peltit-bake = { path = "../peltit-bake" }
 peltit-i18n = { path = "../peltit-i18n" }
+peltit-graph = { path = "../peltit-graph" }
 peltit-help = { path = "../peltit-help" }
+peltit-material = { path = "../peltit-material" }
 peltit-mesh = { path = "../peltit-mesh" }
 peltit-project = { path = "../peltit-project" }
 peltit-redact = { path = "../peltit-redact" }

@@ -141,6 +141,66 @@ impl Library {
         self.keep(scratch, &draft.material.name)
     }
 
+    /// Makes a material from a photo, in the size of the photo. None: it was
+    /// stopped.
+    pub fn from_photo(
+        &self,
+        photo: &peltit_texture::Image,
+        how: &peltit_texture::photo::Settings,
+        name: &str,
+        go_on: &dyn Fn() -> bool,
+    ) -> Result<Option<Entry>, Error> {
+        use peltit_graph::{Channel, ImageKind};
+        let Some(maps) = peltit_texture::photo::maps(photo, how, go_on) else {
+            return Ok(None);
+        };
+        let scratch = self.scratch()?;
+        let mut draft = Draft::new(name);
+        let normal = if how.flip_y {
+            ImageKind::NormalDx
+        } else {
+            ImageKind::NormalGl
+        };
+        let files = [
+            (
+                "color.png",
+                maps.color,
+                Channel::BaseColor,
+                ImageKind::Color,
+            ),
+            ("height.png", maps.height, Channel::Height, ImageKind::Grey),
+            ("normal.png", maps.normal, Channel::Normal, normal),
+            (
+                "roughness.png",
+                maps.roughness,
+                Channel::Roughness,
+                ImageKind::Grey,
+            ),
+            (
+                "metallic.png",
+                maps.metallic,
+                Channel::Metallic,
+                ImageKind::Grey,
+            ),
+            ("ao.png", maps.ao, Channel::Ao, ImageKind::Grey),
+        ];
+        for (file, image, channel, kind) in files {
+            if !go_on() {
+                return Ok(None);
+            }
+            let deep = matches!(channel, Channel::Height | Channel::Normal);
+            let to = scratch.0.join(file);
+            let done = image.write_png(&to, deep);
+            done.map_err(|e| Error::Io {
+                file: to,
+                reason: e.to_string(),
+            })?;
+            draft.channel(channel, PathBuf::from(file), kind, false);
+        }
+        write_about(&scratch.0, &draft.material)?;
+        self.keep(scratch, name).map(Some)
+    }
+
     /// Gives a finished folder its name.
     fn keep(&self, scratch: Scratch, name: &str) -> Result<Entry, Error> {
         let clean: String = name

@@ -71,6 +71,11 @@ impl Paths {
         self.config.join("themes")
     }
 
+    /// The library of materials.
+    pub fn materials_dir(&self) -> PathBuf {
+        self.data.join("materials")
+    }
+
     /// Where the panels are; rebuilt from the standard layout if unreadable.
     pub fn layout_file(&self) -> PathBuf {
         self.config.join("layout.ron")

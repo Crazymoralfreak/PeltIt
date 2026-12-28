@@ -7,6 +7,8 @@ mod bake;
 mod bake_card;
 mod batch;
 mod brush;
+mod dress;
+mod flow;
 mod fonts;
 #[cfg(debug_assertions)]
 mod gallery;
@@ -14,6 +16,7 @@ mod help;
 mod journal;
 mod layout;
 mod maps_view;
+mod material_card;
 mod measure;
 mod pages;
 mod parameters;
@@ -21,6 +24,8 @@ mod project;
 mod report;
 mod sample;
 mod saver;
+mod shelf;
+mod shelf_dialogs;
 mod toast;
 mod tour;
 mod unwrap;
@@ -115,6 +120,10 @@ struct PeltItApp {
     /// stands after it.
     keeper: project::Keeper,
     asset: asset::Asset,
+    /// The canvas with the nodes of a material.
+    flow: flow::Flow,
+    /// The library of materials.
+    shelf: shelf::Shelf,
     layouts: layout::Layouts,
     /// The layouts as last given to the saver.
     layouts_saved: String,
@@ -153,6 +162,8 @@ impl PeltItApp {
             updater: updates::Updater::new(),
             keeper: project::Keeper::default(),
             asset: asset::Asset::default(),
+            flow: flow::Flow::default(),
+            shelf: shelf::Shelf::default(),
             layouts: layout::Layouts::default(),
             layouts_saved: String::new(),
             tour: None,
@@ -213,6 +224,7 @@ impl PeltItApp {
         self.take_writer_news(&ctx);
         self.tend_asset(&ctx);
         self.tend_project(&ctx);
+        self.tend_shelf(&ctx);
         self.navigation(ui);
         match self.page {
             Page::Asset => self.asset_page(ui),
@@ -227,6 +239,7 @@ impl PeltItApp {
         self.project_dialogs(&ctx);
         self.batch_dialog(&ctx);
         self.overwrite_dialog(&ctx);
+        self.shelf_dialogs(&ctx);
         self.update_dialog(&ctx);
         self.tour_offer(&ctx);
         self.tour_overlay(&ctx);
@@ -338,6 +351,7 @@ impl PeltItApp {
                 self.layouts = layout::Layouts::from_text(&text);
             }
             self.layouts_saved = self.layouts.to_text();
+            self.shelf.open(paths.materials_dir());
         }
         self.begin_project();
         self.note(journal::Event::Started {

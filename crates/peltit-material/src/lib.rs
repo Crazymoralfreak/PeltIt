@@ -24,7 +24,7 @@ pub use import::{Found, Set, SetFile, import, look, sets};
 pub use library::{Entry, Library};
 pub use names::{Role, guess};
 pub use scheme::{Fill, Scheme};
-pub use wear::{Layer, Trouble, island, wear};
+pub use wear::{Adjust, Layer, Trouble, island, wear};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -101,6 +101,23 @@ impl Draft {
             files: Vec::new(),
             lost: Vec::new(),
         }
+    }
+
+    /// A material as it lies on a model, with the files it reads.
+    pub fn from_graph(name: &str, graph: &Graph) -> Self {
+        let mut draft = Self::new(name);
+        let mut graph = graph.clone();
+        for node in &mut graph.nodes {
+            if let Op::Image { path, .. } = &mut node.op {
+                let text = |s: Option<&std::ffi::OsStr>| {
+                    s.unwrap_or_default().to_string_lossy().into_owned()
+                };
+                let (stem, end) = (text(path.file_stem()), text(path.extension()));
+                *path = draft.file(&stem, &end, Bytes::File(path.clone()));
+            }
+        }
+        draft.material.graph = graph;
+        draft
     }
 
     /// Adds an image; the same file is taken once.

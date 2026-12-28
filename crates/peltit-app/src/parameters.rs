@@ -6,11 +6,12 @@ use eframe::egui::{self, Ui};
 use peltit_i18n::Localizer;
 use peltit_mesh::{Fault, Frame, Note, Repair};
 use peltit_project::Slot;
+use peltit_render::Shading;
 use peltit_ui_kit::Icon;
 use peltit_ui_kit::controls::{self, Button, Kind};
 
 use crate::asset::{Ask, Asset, file_name, slot_key};
-use crate::{bake_card, tour, uv_card};
+use crate::{bake_card, material_card, tour, uv_card};
 
 fn fault_key(fault: Fault) -> &'static str {
     match fault {
@@ -67,6 +68,15 @@ pub fn show(ui: &mut Ui, asset: &mut Asset, tr: &Localizer) {
             egui::Frame::new().inner_margin(8).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 10.0;
                 controls::card(ui, &tr.tr("models-title"), |ui| models(ui, asset, tr));
+                // What is looked at now comes first.
+                let first = asset.view.shading == Shading::Material
+                    && asset.shown == Slot::Low
+                    && asset.proposal.is_none();
+                if first {
+                    controls::card(ui, &tr.tr("material-title"), |ui| {
+                        material_card::show(ui, asset, tr);
+                    });
+                }
                 if asset.proposal.is_some() {
                     controls::card(ui, &tr.tr("repair-title"), |ui| proposal(ui, asset, tr));
                 } else if asset.visible().is_some() {
@@ -83,6 +93,11 @@ pub fn show(ui: &mut Ui, asset: &mut Asset, tr: &Localizer) {
                     controls::card(ui, &tr.tr("bake-title"), |ui| {
                         bake_card::show(ui, asset, tr)
                     });
+                    if !first {
+                        controls::card(ui, &tr.tr("material-title"), |ui| {
+                            material_card::show(ui, asset, tr);
+                        });
+                    }
                     controls::card(ui, &tr.tr("levels-title"), |ui| {
                         bake_card::levels(ui, asset, tr);
                     });

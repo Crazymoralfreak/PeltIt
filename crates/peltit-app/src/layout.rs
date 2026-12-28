@@ -22,10 +22,19 @@ pub enum Panel {
     Uv,
     Maps,
     Parameters,
+    Materials,
+    Graph,
 }
 
 impl Panel {
-    pub const ALL: [Panel; 4] = [Panel::View, Panel::Uv, Panel::Maps, Panel::Parameters];
+    pub const ALL: [Panel; 6] = [
+        Panel::View,
+        Panel::Uv,
+        Panel::Maps,
+        Panel::Materials,
+        Panel::Graph,
+        Panel::Parameters,
+    ];
 
     fn title_key(self) -> &'static str {
         match self {
@@ -33,6 +42,8 @@ impl Panel {
             Panel::Uv => "panel-uv",
             Panel::Maps => "panel-maps",
             Panel::Parameters => "panel-parameters",
+            Panel::Materials => "panel-materials",
+            Panel::Graph => "panel-graph",
         }
     }
 
@@ -43,6 +54,8 @@ impl Panel {
             Panel::Uv => ("panel-uv-empty", "panel-uv-empty-next"),
             Panel::Maps => ("panel-maps-empty", "panel-maps-empty-next"),
             Panel::Parameters => ("panel-parameters-empty", "panel-parameters-empty-next"),
+            Panel::Materials => ("panel-materials", "shelf-empty"),
+            Panel::Graph => ("flow-empty", "flow-empty-next"),
         }
     }
 
@@ -52,6 +65,8 @@ impl Panel {
             Panel::Uv => Icon::UV,
             Panel::Maps => Icon::CHANNELS,
             Panel::Parameters => Icon::GEAR,
+            Panel::Materials => Icon::SPHERE,
+            Panel::Graph => Icon::FLOW,
         }
     }
 }
@@ -61,17 +76,24 @@ impl Panel {
 pub enum Preset {
     Uv,
     Baking,
+    Materials,
     Painting,
 }
 
 impl Preset {
-    pub const ALL: [Preset; 3] = [Preset::Uv, Preset::Baking, Preset::Painting];
+    pub const ALL: [Preset; 4] = [
+        Preset::Uv,
+        Preset::Baking,
+        Preset::Materials,
+        Preset::Painting,
+    ];
 
     /// How it is written in the layout file.
     pub fn id(self) -> &'static str {
         match self {
             Preset::Uv => "@uv",
             Preset::Baking => "@baking",
+            Preset::Materials => "@materials",
             Preset::Painting => "@painting",
         }
     }
@@ -80,6 +102,7 @@ impl Preset {
         match self {
             Preset::Uv => "layout-uv",
             Preset::Baking => "layout-baking",
+            Preset::Materials => "layout-materials",
             Preset::Painting => "layout-painting",
         }
     }
@@ -90,14 +113,21 @@ impl Preset {
         let [view, _] = tree.split_right(NodeIndex::root(), 0.78, vec![Panel::Parameters]);
         match self {
             Preset::Uv => {
-                tree.split_right(view, 0.5, vec![Panel::Uv, Panel::Maps]);
+                let side = vec![Panel::Uv, Panel::Maps, Panel::Materials, Panel::Graph];
+                tree.split_right(view, 0.5, side);
             }
             Preset::Baking => {
                 let [_, uv] = tree.split_right(view, 0.62, vec![Panel::Uv]);
-                tree.split_below(uv, 0.5, vec![Panel::Maps]);
+                tree.split_below(uv, 0.5, vec![Panel::Maps, Panel::Materials, Panel::Graph]);
+            }
+            Preset::Materials => {
+                let low = vec![Panel::Materials, Panel::Maps, Panel::Uv];
+                let [_, low] = tree.split_below(view, 0.55, low);
+                tree.split_right(low, 0.42, vec![Panel::Graph]);
             }
             Preset::Painting => {
-                tree.split_below(view, 0.74, vec![Panel::Maps, Panel::Uv]);
+                let low = vec![Panel::Materials, Panel::Graph, Panel::Maps, Panel::Uv];
+                tree.split_below(view, 0.7, low);
             }
         }
         dock
@@ -165,6 +195,14 @@ impl Layouts {
         }
     }
 
+    /// Brings a panel to the front, and back if it was closed.
+    pub fn open(&mut self, panel: Panel) {
+        self.set_shown(panel, true);
+        if let Some(place) = self.dock.find_tab(&panel) {
+            let _ = self.dock.set_active_tab(place);
+        }
+    }
+
     /// Takes the layout `id` as it was made or saved.
     pub fn choose(&mut self, id: &str) {
         let made = Preset::ALL
@@ -198,6 +236,8 @@ impl Layouts {
 struct Viewer<'a> {
     tr: &'a Localizer,
     asset: &'a mut Asset,
+    shelf: &'a mut crate::shelf::Shelf,
+    flow: &'a mut crate::flow::Flow,
 }
 
 impl TabViewer for Viewer<'_> {
@@ -224,6 +264,10 @@ impl TabViewer for Viewer<'_> {
                 return maps_view::show(ui, self.asset, self.tr);
             }
             Panel::Parameters if started => return parameters::show(ui, self.asset, self.tr),
+            Panel::Materials => return self.shelf.show(ui, self.asset, self.tr),
+            Panel::Graph if !self.asset.worn().is_empty() => {
+                return self.flow.show(ui, self.asset, self.tr);
+            }
             _ => {}
         }
         let (title, next) = tab.empty_keys();
@@ -340,6 +384,8 @@ impl PeltItApp {
                         &mut Viewer {
                             tr: &self.tr,
                             asset: &mut self.asset,
+                            shelf: &mut self.shelf,
+                            flow: &mut self.flow,
                         },
                     );
                 name_separators(ui.ctx(), &self.tr);

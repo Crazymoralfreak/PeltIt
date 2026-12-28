@@ -78,6 +78,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let view = View {
             camera,
             look: Look {
+                place: Default::default(),
+                turn: 0.0,
+                split: None,
                 palette,
                 marked: egui::Color32::RED,
                 seam: egui::Color32::RED,
