@@ -16,11 +16,10 @@ eframe = { version = "0.38.1", default-features = false, features = ["wgpu", "ac
 # Without this the window keeps a clipboard of its own, and nothing can be
 # pasted from another program.
 egui-winit = { version = "0.38.1", default-features = false, features = ["clipboard"] }
-# Asks the system for the local time; a time zone table would be 0.2 MB.
-chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
 egui_commonmark = "0.27.0"
 egui_dock = { version = "0.23.0", features = ["serde"] }
 glam = "0.34.4"
+jiff = "1.1.1"
 flate2 = "1.2.0"
 memory-stats = "1.2.0"
 peltit-bake = { path = "../peltit-bake" }

@@ -70,7 +70,7 @@ pub struct Copy {
 impl Copy {
     fn new(folder: &Path) -> Option<Self> {
         fs::create_dir_all(folder).ok()?;
-        let time = chrono::Utc::now().timestamp_millis();
+        let time = jiff::Timestamp::now().as_millisecond();
         let lock = folder.join(format!("{time}-{}.lock", std::process::id()));
         let held = fs::File::create(&lock).ok()?;
         held.try_lock().ok()?;
