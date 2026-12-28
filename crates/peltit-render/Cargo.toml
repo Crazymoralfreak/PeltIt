@@ -1,0 +1,25 @@
+[package]
+name = "peltit-render"
+description = "The 3D view of PeltIt"
+version.workspace = true
+authors.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+bytemuck = { version = "1.25.2", features = ["derive"] }
+egui = { version = "0.38.1", default-features = false }
+egui-wgpu = { version = "0.38.1", default-features = false }
+glam = "0.34.4"
+peltit-mesh = { path = "../peltit-mesh" }
+peltit-ui-kit = { path = "../peltit-ui-kit" }
+rayon = "1.12.0"
+
+[dev-dependencies]
+pollster = "1.0.3"

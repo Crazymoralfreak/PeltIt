@@ -1,0 +1,197 @@
+// SPDX-License-Identifier: Apache-2.0
+
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+
+use peltit_mesh::{Frame, Repair};
+
+use crate::*;
+
+fn source(path: &Path) -> Source {
+    Source {
+        path: path.to_owned(),
+        frame: Some(Frame {
+            unit: 0.01,
+            z_up: true,
+        }),
+        repair: Some(Repair::default()),
+    }
+}
+
+fn example(folder: &Path) -> Project {
+    let mut project = Project::default();
+    project.set_source(
+        Slot::High,
+        Some(source(&folder.join("меши").join("a high.obj"))),
+    );
+    project.set_source(
+        Slot::Low,
+        Some(Source {
+            frame: None,
+            repair: None,
+            ..source(&folder.join("low.glb"))
+        }),
+    );
+    project
+}
+
+fn packed(text: &str) -> Vec<u8> {
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    zip.start_file("project.json", zip::write::SimpleFileOptions::default())
+        .unwrap();
+    zip.write_all(text.as_bytes()).unwrap();
+    zip.finish().unwrap().into_inner()
+}
+
+#[test]
+fn a_moved_folder_still_has_its_models() {
+    let dir = tempfile::tempdir().unwrap();
+    let (old, new) = (dir.path().join("old"), dir.path().join("new"));
+    std::fs::create_dir_all(&old).unwrap();
+    let far = dir.path().join("elsewhere.obj");
+    let mut project = example(&old);
+    project.set_source(Slot::Cage, Some(source(&far)));
+    save(&old.join("p.peltit"), &project, None).unwrap();
+    assert_eq!(load(&old.join("p.peltit")).unwrap().project, project);
+    std::fs::rename(&old, &new).unwrap();
+    let moved = load(&new.join("p.peltit")).unwrap().project;
+    assert_eq!(moved.source(Slot::Low).unwrap().path, new.join("low.glb"));
+    assert_eq!(moved.source(Slot::High), example(&new).source(Slot::High));
+    assert_eq!(moved.source(Slot::Cage).unwrap().path, far);
+    // Nothing but the project is left behind.
+    assert_eq!(std::fs::read_dir(&new).unwrap().count(), 1);
+}
+
+#[test]
+fn a_copy_for_a_crash_knows_its_home() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = example(dir.path());
+    let home = PathBuf::from("somewhere/p.peltit");
+    let copy = dir.path().join("copy.peltit");
+    save(&copy, &project, Some(&home)).unwrap();
+    let loaded = load(&copy).unwrap();
+    assert_eq!((loaded.project, loaded.home), (project, Some(home)));
+}
+
+#[test]
+fn a_failed_save_leaves_the_old_file() {
+    let dir = tempfile::tempdir().unwrap();
+    // A folder in the place of the file cannot be replaced.
+    let path = dir.path().join("p.peltit");
+    std::fs::create_dir(&path).unwrap();
+    std::fs::write(path.join("inside"), "x").unwrap();
+    assert!(save(&path, &Project::default(), None).is_err());
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn places_keep_their_nodes() {
+    let mut project = example(Path::new("a"));
+    let ids: Vec<u32> = project.nodes().iter().map(|n| n.id).collect();
+    assert_eq!(ids, [1, 2, 3]);
+    let changed = Source {
+        repair: None,
+        ..source(Path::new("b.obj"))
+    };
+    project.set_source(Slot::High, Some(changed.clone()));
+    assert_eq!(project.source(Slot::High), Some(changed));
+    assert_eq!(project.nodes().len(), 2);
+    project.set_source(Slot::High, Some(source(Path::new("c.obj"))));
+    assert!(project.check().is_ok());
+    project.set_source(Slot::High, None);
+    project.set_source(Slot::Low, None);
+    assert!(project.is_empty());
+}
+
+#[test]
+fn steps_are_undone_and_done_again() {
+    let mut history = History::opened(Project::default());
+    assert!(!history.change(|_| {}));
+    for name in ["a", "b"] {
+        assert!(history.change(|p| p.set_source(Slot::Low, Some(source(Path::new(name))))));
+    }
+    assert!(!history.is_saved());
+    let name = |h: &History| h.now().source(Slot::Low).map(|s| s.path);
+    assert!(history.undo());
+    assert_eq!(name(&history), Some("a".into()));
+    assert!(history.undo() && !history.undo());
+    assert!(history.is_saved());
+    assert!(history.redo() && history.redo() && !history.redo());
+    assert_eq!(name(&history), Some("b".into()));
+    history.undo();
+    history.change(|p| p.set_source(Slot::Low, None));
+    assert!(!history.can_redo());
+}
+
+#[test]
+fn senseless_graphs_are_refused() {
+    let good = r#"{"format":1,"nodes":[{"id":1,"op":"model","slot":"low","path":"a.obj"}]}"#;
+    assert!(read(&packed(good), None).is_ok());
+    for bad in [
+        "{}",
+        r#"{"format":1}"#,
+        r#"{"format":1,"nodes":[{"id":1,"op":"dance"}]}"#,
+        r#"{"format":1,"nodes":[{"id":1,"op":"repair","join":true,"clean":true,"turn":true,"normals":true,"inputs":[1]}]}"#,
+        r#"{"format":1,"nodes":[{"id":1,"op":"model","slot":"low","path":"a","inputs":[2]}]}"#,
+        r#"{"format":1,"nodes":[{"id":1,"op":"model","slot":"low","path":"a"},{"id":2,"op":"model","slot":"low","path":"a"}]}"#,
+        r#"{"format":1,"nodes":[{"id":1,"op":"model","slot":"low","path":"a","frame":{"unit":-1.0,"z_up":true}}]}"#,
+    ] {
+        assert!(
+            matches!(read(&packed(bad), None), Err(Error::Damaged(_))),
+            "{bad}"
+        );
+    }
+    let newer = r#"{"format":2,"nodes":[{"id":1,"op":"dance"}]}"#;
+    assert!(matches!(read(&packed(newer), None), Err(Error::Newer)));
+}
+
+/// Damaged files give an error or a sensible project, never a panic.
+/// `PELTIT_FUZZ` sets the number of rounds.
+#[test]
+fn damaged_files_do_no_harm() {
+    let rounds: u64 = std::env::var("PELTIT_FUZZ")
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(3_000);
+    let whole = write(&example(Path::new("a")), Some(Path::new("a")), None).unwrap();
+    let text = {
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(&whole)).unwrap();
+        std::io::read_to_string(zip.by_name("project.json").unwrap()).unwrap()
+    };
+    let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+    let mut random = move |below: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state % below.max(1) as u64) as usize
+    };
+    for round in 0..rounds {
+        // By turns the archive and the text in it.
+        let mut bytes = if round % 2 == 0 {
+            whole.clone()
+        } else {
+            text.clone().into_bytes()
+        };
+        for _ in 0..=random(4) {
+            let at = random(bytes.len());
+            match random(4) {
+                0 => bytes[at] = random(256) as u8,
+                1 => bytes[at] ^= 1 << random(8),
+                2 => bytes.truncate(at.max(1)),
+                _ => {
+                    let end = (at + random(24)).min(bytes.len());
+                    let piece = bytes[at..end].to_vec();
+                    let to = random(bytes.len());
+                    bytes.splice(to..to, piece);
+                }
+            }
+        }
+        if round % 2 == 1 {
+            bytes = packed(&String::from_utf8_lossy(&bytes));
+        }
+        if let Ok(loaded) = read(&bytes, Some(Path::new("b"))) {
+            assert!(loaded.project.check().is_ok());
+            let _ = Slot::ALL.map(|s| loaded.project.source(s));
+        }
+    }
+}

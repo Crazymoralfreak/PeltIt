@@ -13,4 +13,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), ver
 - Help with search in Russian and English; F1 opens the article for the current page.
 - Journal, notes after a crash, and "Report a problem": an archive whose contents are shown before it is saved. Nothing is sent.
 - Updates in the window: Update, Later or Skip this version.
+- Models: FBX, OBJ, glTF, GLB and STL open from the button or by dropping them, and the High-Poly, Low-Poly and Cage are told apart by the names of the files. Reading runs aside and can be cancelled. Skeletons, weights and shape keys are kept.
+- The 3D view: turning, moving and zooming to the pointer, standard views, normals, UV checker, sides of the faces, edges, and the number of the polygon under a click.
+- Check of the geometry with the faults lit in the view, and a repair whose result is seen before it is applied.
+- Units and the up axis can be chosen for OBJ and STL.
+- Projects `.peltit` with undo, recent files and a copy that brings unsaved changes back after a crash.
+- A guided tour of the import on a practice model; the project of the user is not touched.
 - Installers, portable archives, SBOM and `latest.json` are built by the release workflow.

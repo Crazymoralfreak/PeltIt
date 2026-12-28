@@ -9,7 +9,7 @@ use rayon::prelude::*;
 use crate::Part;
 use crate::check::{Edges, doubles, is_empty, listed, near};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Repair {
     /// Join points that lie together.
     pub join: bool,

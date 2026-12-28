@@ -80,6 +80,11 @@ impl Paths {
         self.data.join("logs").join("journal.log")
     }
 
+    /// Copies of unsaved projects, for the case of a crash.
+    pub fn autosave_dir(&self) -> PathBuf {
+        self.data.join("autosave")
+    }
+
     /// Notes left by a crash.
     pub fn crash_dir(&self) -> PathBuf {
         self.data.join("crashes")

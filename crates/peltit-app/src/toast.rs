@@ -21,6 +21,13 @@ pub struct Toast {
     until: Option<f64>,
 }
 
+#[cfg(test)]
+impl Toast {
+    pub fn is_error(&self) -> bool {
+        self.level == Level::Error
+    }
+}
+
 impl PeltItApp {
     pub(crate) fn say(&mut self, level: Level, text: String) {
         self.toasts.push(Toast {

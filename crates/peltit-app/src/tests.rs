@@ -5,6 +5,8 @@
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable as _;
 
+use peltit_project::Slot;
+
 use super::*;
 
 /// The whole window without a real one. Nothing is read from or written to
@@ -13,6 +15,8 @@ fn window(size: [f32; 2], settings: Settings) -> Harness<'static, PeltItApp> {
     let app = PeltItApp::new(None, settings, None);
     let mut harness = Harness::builder()
         .with_size(size)
+        // A panel that glides to the target of a tour takes some frames.
+        .with_max_steps(20)
         .build_ui_state(|ui, app: &mut PeltItApp| app.draw(ui), app);
     harness.run();
     harness
@@ -144,7 +148,7 @@ fn the_tour_is_passed_by_doing_what_it_says() {
         ),
     ] {
         let mut w = window([960.0, 600.0], settings(language, "light"));
-        w.state_mut().start_tour();
+        w.state_mut().start_tour(tour::Course::Window);
         w.run();
         let tab = egui::accesskit::Role::Tab;
         for step in 0..5 {
@@ -175,7 +179,7 @@ fn the_tour_is_passed_by_doing_what_it_says() {
 #[test]
 fn a_tour_holds_the_rest_back_and_can_be_paused() {
     let mut w = window([1280.0, 800.0], settings("en", "light"));
-    w.state_mut().start_tour();
+    w.state_mut().start_tour(tour::Course::Window);
     w.run();
     w.get_by_role_and_label(egui::accesskit::Role::Tab, "About")
         .click();
@@ -187,7 +191,7 @@ fn a_tour_holds_the_rest_back_and_can_be_paused() {
     w.key_press(egui::Key::Escape);
     w.run();
     assert!(w.state().tour.is_none());
-    w.state_mut().start_tour();
+    w.state_mut().start_tour(tour::Course::Window);
     w.run();
     assert_eq!(w.state().tour.as_ref().unwrap().step, 1);
 }
@@ -198,7 +202,7 @@ fn f1_opens_the_article_of_the_page() {
     w.key_press(egui::Key::F1);
     w.run();
     assert_eq!(w.state().page, Page::Help);
-    assert_eq!(w.state().help_article, "panels");
+    assert_eq!(w.state().help_article, "models");
 }
 
 /// From the button to the archive on the disk: the user's words are in it.
@@ -263,6 +267,354 @@ fn update_answers_are_shown() {
     assert_eq!(skipped.as_deref(), Some("9.9.9"));
 }
 
+/// A file of the test models, copied under another name.
+fn model_file(dir: &std::path::Path, from: &str, name: &str) -> std::path::PathBuf {
+    let data = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../peltit-mesh/tests/data");
+    let to = dir.join(name);
+    std::fs::copy(data.join(from), &to).unwrap();
+    to
+}
+
+/// Lets the threads finish. A spinner turns meanwhile, so `run` cannot wait.
+fn wait(w: &mut Harness<'_, PeltItApp>) {
+    let start = std::time::Instant::now();
+    w.step();
+    while !w.state().asset.jobs.is_empty() {
+        assert!(start.elapsed().as_secs() < 60, "a job does not end");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        w.step();
+    }
+    w.run();
+}
+
+fn open(w: &mut Harness<'_, PeltItApp>, files: Vec<std::path::PathBuf>) {
+    let ctx = w.ctx.clone();
+    w.state_mut().open_models(&ctx, files, None);
+    wait(w);
+}
+
+#[test]
+fn a_pair_finds_its_places_and_can_be_repaired() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut w = window([1440.0, 900.0], settings("en", "light"));
+    let high = model_file(dir.path(), "model.stl", "crate_high.stl");
+    let low = model_file(dir.path(), "model.glb", "crate_low.glb");
+    open(&mut w, vec![high, low]);
+    let asset = &w.state().asset;
+    assert!(asset.model(Slot::High).is_some() && asset.model(Slot::Low).is_some());
+    assert!(asset.model(Slot::Cage).is_none());
+
+    w.state_mut().asset.show(Slot::High);
+    w.run();
+    let before = w.state().asset.model(Slot::High).unwrap().number;
+    w.get_by_label("Repair").click();
+    wait(&mut w);
+    assert!(w.state().asset.proposal.is_some());
+    // Nothing is changed before the yes.
+    assert_eq!(w.state().asset.model(Slot::High).unwrap().number, before);
+    w.get_by_label("Discard").click();
+    w.run();
+    assert!(w.state().asset.proposal.is_none());
+    w.get_by_label("Repair").click();
+    wait(&mut w);
+    w.get_by_label("Apply").click();
+    w.run();
+    let after = w.state().asset.model(Slot::High).unwrap();
+    assert_ne!(after.number, before);
+}
+
+#[test]
+fn a_bad_file_is_named_and_leaves_no_job() {
+    let dir = tempfile::tempdir().unwrap();
+    let bad = dir.path().join("bad.glb");
+    std::fs::write(&bad, b"glTF nothing").unwrap();
+    let mut w = window([1280.0, 800.0], settings("en", "light"));
+    open(&mut w, vec![bad, dir.path().join("gone.obj")]);
+    assert_eq!(w.state().toasts.len(), 2);
+    assert!(w.state().asset.visible().is_none());
+    w.get_by_label("No model yet");
+}
+
+#[test]
+fn a_unit_changes_the_size_of_the_model() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut w = window([1440.0, 1000.0], settings("en", "light"));
+    open(&mut w, vec![model_file(dir.path(), "model.obj", "a.obj")]);
+    let size = |w: &Harness<'_, PeltItApp>| w.state().asset.visible().unwrap().surface.sphere().1;
+    let metres = size(&w);
+    w.get_by_label("cm").click();
+    w.step();
+    wait(&mut w);
+    assert!((size(&w) * 100.0 / metres - 1.0).abs() < 1e-3);
+}
+
+/// The import tour is passed by its real actions, in both languages and at
+/// the smallest window, and gives back what the user had.
+#[test]
+fn the_import_tour_leaves_the_project_alone() {
+    for (language, names) in [
+        ("en", ["Plain", "Facing", "Repair", "Apply"]),
+        ("ru", ["Обычный", "Стороны граней", "Починить", "Применить"]),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut w = window([960.0, 600.0], settings(language, "light"));
+        open(
+            &mut w,
+            vec![model_file(dir.path(), "model.obj", "mine.obj")],
+        );
+        let mine = w.state().asset.history.now().clone();
+        w.state_mut().start_tour(tour::Course::Import);
+        w.run();
+        for step in 0..5 {
+            assert_eq!(w.state().tour.as_ref().unwrap().step, step);
+            let target = w.state().tour.as_ref().unwrap().target().unwrap();
+            let rect = tour::last_place(&w.ctx, target).unwrap();
+            assert!(
+                w.ctx.content_rect().contains_rect(rect),
+                "{target:?} {rect}"
+            );
+            match step {
+                0 => {
+                    w.get_by_label(names[0]).click();
+                    w.run();
+                    w.get_by_label(names[1]).click();
+                }
+                1 => {
+                    let name = if language == "en" {
+                        "Faces turned"
+                    } else {
+                        "Вывернутые"
+                    };
+                    w.get_by_label_contains(name).click();
+                }
+                2 => {
+                    w.get_by_label(names[2]).click();
+                    w.step();
+                    wait(&mut w);
+                }
+                3 => w.get_by_label(names[3]).click(),
+                _ => {
+                    let name = if language == "en" {
+                        "Undo ("
+                    } else {
+                        "Отменить ("
+                    };
+                    w.get_by_label_contains(name).click();
+                }
+            }
+            w.run();
+        }
+        assert!(w.state().tour.is_none() && w.state().stash.is_none());
+        assert!(w.state().settings.tours["import"].passed);
+        assert_eq!(w.state().asset.history.now(), &mine);
+        assert!(w.state().asset.visible().is_some());
+    }
+}
+
+/// A window whose files go to `dir`.
+fn window_in(dir: &std::path::Path) -> Harness<'static, PeltItApp> {
+    let mut app = PeltItApp::new(None, settings("en", "light"), None);
+    app.paths = Some(Paths::portable_in(dir));
+    app.settings
+        .tours
+        .insert("window".into(), Default::default());
+    app.settings.updates.check = false;
+    let mut harness = Harness::builder()
+        .with_size([1440.0, 900.0])
+        .build_ui_state(|ui, app: &mut PeltItApp| app.draw(ui), app);
+    let ctx = harness.ctx.clone();
+    harness.state_mut().begin(&ctx);
+    harness.run();
+    harness
+}
+
+fn until(w: &mut Harness<'_, PeltItApp>, done: impl Fn(&PeltItApp) -> bool) {
+    let start = std::time::Instant::now();
+    while !done(w.state()) {
+        assert!(start.elapsed().as_secs() < 60, "it never happened");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        w.step();
+    }
+}
+
+#[test]
+fn a_project_is_saved_undone_and_opened_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut w = window_in(dir.path());
+    let files = vec![
+        model_file(dir.path(), "model.fbx", "a_high.fbx"),
+        model_file(dir.path(), "model.obj", "a_low.obj"),
+    ];
+    open(&mut w, files);
+    w.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    w.run();
+    let filled = |a: &PeltItApp| {
+        Slot::ALL
+            .iter()
+            .filter(|s| a.asset.model(**s).is_some())
+            .count()
+    };
+    assert_eq!(filled(w.state()), 1);
+    w.key_press_modifiers(
+        egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+        egui::Key::Z,
+    );
+    w.run();
+    // Undone models come back without reading the files again.
+    assert_eq!((filled(w.state()), w.state().asset.jobs.len()), (2, 0));
+
+    let file = dir.path().join("sword");
+    w.state_mut().save_as(Some(file));
+    until(&mut w, |a| a.asset.history.is_saved());
+    let file = dir.path().join("sword.peltit");
+    assert!(file.is_file());
+    assert_eq!(w.state().settings.recent, [file.display().to_string()]);
+
+    // Leaving with changes asks; without them it does not.
+    let ctx = w.ctx.clone();
+    w.state_mut().asset.remove(&ctx, Slot::High);
+    w.state_mut()
+        .leave_for(&ctx, project::Next::Open(file.clone()));
+    w.run();
+    w.get_by_label("Save the changes?");
+    w.get_by_label("Do not save").click();
+    w.step();
+    until(&mut w, |a| filled(a) == 2);
+    wait(&mut w);
+    assert!(w.state().asset.history.is_saved());
+    assert_eq!(w.state().asset.file, Some(file));
+}
+
+#[test]
+fn a_crash_leaves_a_copy_that_can_be_restored() {
+    let dir = tempfile::tempdir().unwrap();
+    let copies = Paths::portable_in(dir.path()).autosave_dir();
+    let model = model_file(dir.path(), "model.obj", "a_low.obj");
+    let mut w = window_in(dir.path());
+    open(&mut w, vec![model.clone()]);
+    let copy = w.state().keeper.copy.as_ref().unwrap().file.clone();
+    until(&mut w, |_| copy.is_file());
+    // The program still runs: another window must leave its copy alone.
+    let other = window_in(dir.path());
+    assert!(other.state().keeper.found.is_none());
+    drop(other);
+    assert!(copy.is_file());
+    // An orderly end takes the copy away, a crash does not.
+    let left = std::fs::read(&copy).unwrap();
+    drop(w);
+    assert_eq!(std::fs::read_dir(&copies).unwrap().count(), 0);
+    std::fs::write(copies.join("1-1.peltit"), left).unwrap();
+    std::fs::write(copies.join("1-1.lock"), "").unwrap();
+
+    let mut w = window_in(dir.path());
+    w.get_by_label("Restore the project?");
+    w.get_by_label("Restore").click();
+    w.step();
+    wait(&mut w);
+    let source = w.state().asset.history.now().source(Slot::Low).unwrap();
+    assert_eq!(source.path, model);
+    assert!(!w.state().asset.history.is_saved());
+    until(&mut w, |_| !copies.join("1-1.peltit").exists());
+    let copy = w.state().keeper.copy.as_ref().unwrap().file.clone();
+    assert!(copy.is_file());
+}
+
+#[test]
+fn a_lost_model_is_named_and_can_be_found_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut w = window_in(dir.path());
+    let model = model_file(dir.path(), "model.obj", "a_low.obj");
+    open(&mut w, vec![model.clone()]);
+    w.state_mut().save_as(Some(dir.path().join("p.peltit")));
+    until(&mut w, |a| a.asset.history.is_saved());
+    std::fs::rename(&model, dir.path().join("moved.obj")).unwrap();
+    let ctx = w.ctx.clone();
+    w.state_mut()
+        .open_files(&ctx, vec![dir.path().join("p.peltit")]);
+    until(&mut w, |a| a.asset.troubles[Slot::Low as usize].is_some());
+    // It is asked for once, not in every frame.
+    w.run();
+    assert_eq!(w.state().toasts.iter().filter(|t| t.is_error()).count(), 1);
+    let ctx = w.ctx.clone();
+    let moved = dir.path().join("moved.obj");
+    w.state_mut()
+        .open_models(&ctx, vec![moved], Some(Slot::Low));
+    wait(&mut w);
+    assert!(w.state().asset.troubles.iter().all(Option::is_none));
+    assert!(w.state().asset.visible().is_some());
+}
+
+/// `cargo test -p peltit-app -- --ignored view_pictures`, then see
+/// `target/pictures`.
+#[test]
+#[ignore = "draws pictures for a person to look at"]
+fn view_pictures() {
+    use peltit_render::Shading;
+    let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/pictures");
+    std::fs::create_dir_all(&out).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    for (name, language, theme, shading) in [
+        ("view-dark", "ru", "dark", Shading::Plain),
+        ("view-light", "en", "light", Shading::Checker),
+        ("view-repair", "ru", "light", Shading::Facing),
+        ("view-normals", "en", "dark", Shading::Normals),
+        ("view-tour", "ru", "dark", Shading::Plain),
+        ("view-marked", "ru", "light", Shading::Plain),
+        ("view-unsaved", "en", "light", Shading::Plain),
+        ("view-small", "ru", "dark", Shading::Plain),
+        ("view-flat", "ru", "light", Shading::Normals),
+    ] {
+        let settings = settings(language, theme);
+        let mut w = Harness::builder()
+            .with_size(if name == "view-small" {
+                [960.0, 600.0]
+            } else {
+                [1440.0, 900.0]
+            })
+            .wgpu()
+            .build_eframe(|cc| {
+                let mut app = PeltItApp::new(None, settings, None);
+                app.asset.view.render = cc.wgpu_render_state.clone();
+                app
+            });
+        let files = if matches!(name, "view-repair" | "view-flat") {
+            vec![model_file(dir.path(), "model.stl", "crate_high.stl")]
+        } else {
+            vec![
+                model_file(dir.path(), "model.fbx", "crate_high.fbx"),
+                model_file(dir.path(), "model.glb", "crate_low.glb"),
+            ]
+        };
+        open(&mut w, files);
+        w.state_mut().asset.view.shading = shading;
+        w.state_mut().asset.view.wires = name != "view-normals";
+        if name == "view-repair" {
+            let ctx = w.ctx.clone();
+            let app = w.state_mut();
+            app.asset.repair(&ctx, peltit_mesh::Repair::default());
+            wait(&mut w);
+        } else if matches!(name, "view-tour" | "view-small") {
+            let app = w.state_mut();
+            let step = if name == "view-tour" { 1 } else { 2 };
+            app.settings.tours.entry("import".into()).or_default().step = step;
+            app.start_tour(tour::Course::Import);
+        } else if name == "view-marked" {
+            let render = w.state().asset.view.render.clone();
+            let app = w.state_mut();
+            app.asset = sample::asset(render, 0);
+            app.asset.view.marked = Some(peltit_mesh::Fault::Turned);
+            app.asset.view.wires = true;
+        } else if name == "view-unsaved" {
+            w.state_mut().keeper.question = Some(project::Next::New);
+        }
+        w.run();
+        w.render()
+            .unwrap()
+            .save(out.join(format!("{name}.png")))
+            .unwrap();
+    }
+}
+
 /// Pictures of the pages, to look at: needs a graphics adapter.
 /// `cargo test -p peltit-app -- --ignored pictures`, then see
 /// `target/pictures`.
@@ -314,7 +666,7 @@ fn pictures() {
             if let Some(step) = step {
                 let tours = &mut app.settings.tours;
                 tours.entry("window".into()).or_default().step = step;
-                app.start_tour();
+                app.start_tour(tour::Course::Window);
             }
             app.first_run = name == "tour-offer-light";
             match name {

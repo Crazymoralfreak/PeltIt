@@ -12,7 +12,8 @@ use peltit_ui_kit::controls::{self, Button, Kind};
 use peltit_ui_kit::{Icon, Palette};
 use serde::{Deserialize, Serialize};
 
-use crate::{PeltItApp, tour};
+use crate::asset::Asset;
+use crate::{PeltItApp, parameters, tour, view3d};
 
 /// A panel of the asset page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -196,6 +197,7 @@ impl Layouts {
 
 struct Viewer<'a> {
     tr: &'a Localizer,
+    asset: &'a mut Asset,
 }
 
 impl TabViewer for Viewer<'_> {
@@ -210,6 +212,14 @@ impl TabViewer for Viewer<'_> {
     }
 
     fn ui(&mut self, ui: &mut Ui, tab: &mut Panel) {
+        let started = !self.asset.history.now().is_empty() || !self.asset.jobs.is_empty();
+        match tab {
+            Panel::View if self.asset.visible().is_some() => {
+                return view3d::show(ui, self.asset, self.tr);
+            }
+            Panel::Parameters if started => return parameters::show(ui, self.asset, self.tr),
+            _ => {}
+        }
         let (title, next) = tab.empty_keys();
         empty(ui, tab.icon(), &self.tr.tr(title), &self.tr.tr(next));
     }
@@ -267,6 +277,7 @@ fn style(ui: &Ui, p: &Palette) -> egui_dock::Style {
     s.tab.tab_body.bg_fill = p.surface;
     s.tab.tab_body.stroke = egui::Stroke::NONE;
     s.tab.tab_body.corner_radius = egui::CornerRadius::ZERO;
+    s.tab.tab_body.inner_margin = egui::Margin::ZERO;
     s.tab.spacing = 2.0;
     for (tab, ink, ring) in [
         (&mut s.tab.active, p.text, false),
@@ -318,7 +329,13 @@ impl PeltItApp {
                     .style(style)
                     .show_leaf_close_all_buttons(false)
                     .show_leaf_collapse_buttons(false)
-                    .show_inside(ui, &mut Viewer { tr: &self.tr });
+                    .show_inside(
+                        ui,
+                        &mut Viewer {
+                            tr: &self.tr,
+                            asset: &mut self.asset,
+                        },
+                    );
                 name_separators(ui.ctx(), &self.tr);
             });
         // A drag ends with the button let go; no need to look every frame.

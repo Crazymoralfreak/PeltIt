@@ -1,0 +1,726 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The models of the asset. Files are read, checked and repaired by threads
+//! of their own; the window only takes the results.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
+
+use eframe::egui;
+use peltit_mesh::{Error, Finding, Format, Frame, Repair, Repaired, Scene};
+use peltit_project::{History, Slot, Source};
+use peltit_render::Surface;
+
+use crate::journal::{Event, Level};
+use crate::view3d::View3d;
+use crate::{Page, PeltItApp};
+
+/// Models kept for undo beside those in use, and their triangles in all.
+const CACHED: usize = 8;
+const CACHED_TRIANGLES: usize = 10_000_000;
+
+pub fn slot_key(slot: Slot) -> &'static str {
+    match slot {
+        Slot::High => "slot-high",
+        Slot::Low => "slot-low",
+        Slot::Cage => "slot-cage",
+    }
+}
+
+/// Artists end the names of files with what they are.
+pub fn slot_from_name(path: &Path) -> Option<Slot> {
+    let name = path.file_stem()?.to_str()?.to_lowercase();
+    name.rsplit(|c: char| !c.is_alphanumeric())
+        .find_map(|word| match word {
+            "high" | "hp" | "hi" | "highpoly" => Some(Slot::High),
+            "low" | "lp" | "lo" | "lowpoly" => Some(Slot::Low),
+            "cage" => Some(Slot::Cage),
+            _ => None,
+        })
+}
+
+/// Whether opening `path` would call another computer.
+fn is_network(path: &Path) -> bool {
+    use std::path::{Component, Prefix};
+    let unc = path.components().next().is_some_and(|c| {
+        matches!(c, Component::Prefix(p) if matches!(
+            p.kind(),
+            Prefix::UNC(..) | Prefix::VerbatimUNC(..) | Prefix::DeviceNS(..)
+        ))
+    });
+    let text = path.to_string_lossy();
+    unc || text.starts_with("//") || text.starts_with("\\\\")
+}
+
+/// A model with all that is worked out from it once.
+#[derive(Clone)]
+pub struct Model {
+    pub source: Source,
+    pub scene: Arc<Scene>,
+    pub surface: Arc<Surface>,
+    /// By part.
+    pub findings: Arc<Vec<Vec<Finding>>>,
+    /// Counts the models of this run, so a view knows a new one.
+    pub number: u64,
+}
+
+impl Model {
+    pub fn new(source: Source, scene: Scene) -> Self {
+        static NUMBER: AtomicU64 = AtomicU64::new(1);
+        let (surface, findings) = std::thread::scope(|s| {
+            let findings = s.spawn(|| scene.parts.iter().map(peltit_mesh::check).collect());
+            let surface = Surface::new(&scene);
+            (surface, findings.join().unwrap_or_default())
+        });
+        Self {
+            source,
+            scene: Arc::new(scene),
+            surface: Arc::new(surface),
+            findings: Arc::new(findings),
+            number: NUMBER.fetch_add(1, Ordering::Relaxed),
+        }
+    }
+
+    /// Whether a repair would change something.
+    pub fn repairable(&self) -> bool {
+        self.source.repair.is_none()
+            && self
+                .findings
+                .iter()
+                .flatten()
+                .any(|f| f.fault != peltit_mesh::Fault::NoUv)
+    }
+}
+
+pub fn file_name(path: &Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// A repaired model that waits for a yes.
+pub struct Proposal {
+    pub slot: Slot,
+    pub model: Model,
+    pub done: Repaired,
+}
+
+pub struct Job {
+    number: u64,
+    source: Source,
+    /// The place a model of the project is read for; None when the user
+    /// opens a new one.
+    fills: Option<Slot>,
+    pub repair: bool,
+    cancelled: Arc<AtomicBool>,
+}
+
+impl Job {
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
+
+    pub fn file(&self) -> String {
+        file_name(&self.source.path)
+    }
+}
+
+pub enum News {
+    /// The files picked in the dialog, and for which place.
+    Picked(Vec<PathBuf>, Option<Slot>),
+    Read {
+        job: u64,
+        slot: Option<Slot>,
+        result: Box<Result<Model, Error>>,
+    },
+    Repaired {
+        job: u64,
+        proposal: Box<Proposal>,
+        /// The model it was made from.
+        from: u64,
+    },
+    /// The project file to read, picked in the dialog.
+    ProjectPicked(PathBuf),
+    ProjectRead(
+        PathBuf,
+        Box<Result<peltit_project::Loaded, peltit_project::Error>>,
+    ),
+    /// Where to save; None when the dialog was closed.
+    SaveAs(Option<PathBuf>),
+}
+
+pub struct Asset {
+    pub history: History,
+    /// Where the project is on the disk.
+    pub file: Option<PathBuf>,
+    models: [Option<Model>; 3],
+    /// Why a model of the project is not here.
+    pub troubles: [Option<(Source, String)>; 3],
+    /// Models of undone steps, the oldest first.
+    cache: Vec<Model>,
+    pub shown: Slot,
+    pub jobs: Vec<Job>,
+    next_job: u64,
+    pub proposal: Option<Proposal>,
+    pub view: View3d,
+    /// The dialog to open at the end of the frame, for a place or for any.
+    pub ask: Option<Option<Slot>>,
+    pub news: (Sender<News>, Receiver<News>),
+}
+
+impl Default for Asset {
+    fn default() -> Self {
+        Self {
+            history: History::default(),
+            file: None,
+            models: [None, None, None],
+            troubles: [None, None, None],
+            cache: Vec::new(),
+            shown: Slot::Low,
+            jobs: Vec::new(),
+            next_job: 0,
+            proposal: None,
+            view: View3d::default(),
+            ask: None,
+            news: channel(),
+        }
+    }
+}
+
+impl Asset {
+    /// An asset with one model that is in no file.
+    pub fn with(slot: Slot, model: Model) -> Self {
+        let mut project = peltit_project::Project::default();
+        project.set_source(slot, Some(model.source.clone()));
+        let mut asset = Self {
+            history: History::opened(project),
+            shown: slot,
+            ..Self::default()
+        };
+        asset.models[slot as usize] = Some(model);
+        asset.view.fit = true;
+        asset
+    }
+
+    /// The model in a place, once it is read.
+    pub fn model(&self, slot: Slot) -> Option<&Model> {
+        self.models[slot as usize].as_ref()
+    }
+
+    /// What the view shows: the repaired model while it waits for a yes.
+    pub fn visible(&self) -> Option<&Model> {
+        match &self.proposal {
+            Some(p) if p.slot == self.shown => Some(&p.model),
+            _ => self.model(self.shown),
+        }
+    }
+
+    fn unmark(&mut self) {
+        self.view.marked = None;
+        self.view.picked = None;
+    }
+
+    pub fn show(&mut self, slot: Slot) {
+        if self.shown != slot {
+            self.shown = slot;
+            self.unmark();
+        }
+    }
+
+    pub fn remove(&mut self, ctx: &egui::Context, slot: Slot) {
+        self.history.change(|p| p.set_source(slot, None));
+        self.sync(ctx);
+    }
+
+    /// Starts over with another project.
+    pub fn replace(&mut self, ctx: &egui::Context, history: History, file: Option<PathBuf>) {
+        for job in &self.jobs {
+            job.cancel();
+        }
+        self.jobs.clear();
+        self.history = history;
+        self.file = file;
+        self.troubles = [None, None, None];
+        self.cache.clear();
+        self.models = [None, None, None];
+        self.shown = Slot::Low;
+        self.view.fit = true;
+        self.sync(ctx);
+    }
+
+    fn keep(&mut self, model: Model) {
+        self.cache.retain(|m| m.source != model.source);
+        self.cache.push(model);
+        let mut sum = 0;
+        let fit = self
+            .cache
+            .iter()
+            .rev()
+            .take(CACHED)
+            .take_while(|m| {
+                sum += m.scene.triangles();
+                sum <= CACHED_TRIANGLES
+            })
+            .count();
+        self.cache.drain(..self.cache.len() - fit);
+    }
+
+    /// Brings the models in line with the project: after a step, an undo or
+    /// an opened file.
+    pub fn sync(&mut self, ctx: &egui::Context) {
+        let mut changed = false;
+        for slot in Slot::ALL {
+            let at = slot as usize;
+            let wanted = self.history.now().source(slot);
+            let here = self.models[at].as_ref().map(|m| &m.source);
+            if here != wanted.as_ref() {
+                changed = true;
+                if let Some(old) = self.models[at].take() {
+                    self.keep(old);
+                }
+            }
+            for job in &self.jobs {
+                if job.fills == Some(slot) && Some(&job.source) != wanted.as_ref() {
+                    job.cancel();
+                }
+            }
+            if self.troubles[at].as_ref().map(|t| &t.0) != wanted.as_ref() {
+                self.troubles[at] = None;
+            }
+            let Some(source) = wanted.filter(|_| self.models[at].is_none()) else {
+                continue;
+            };
+            if let Some(i) = self.cache.iter().position(|m| m.source == source) {
+                self.models[at] = Some(self.cache.remove(i));
+                continue;
+            }
+            let running = |j: &Job| {
+                j.fills == Some(slot) && j.source == source && !j.cancelled.load(Ordering::Relaxed)
+            };
+            if self.troubles[at].is_none() && !self.jobs.iter().any(running) {
+                self.read(ctx, source, Some(slot), true);
+            }
+        }
+        if changed {
+            self.proposal = None;
+            self.unmark();
+        }
+        let project = self.history.now();
+        if project.source(self.shown).is_none()
+            && let Some(other) = [Slot::Low, Slot::High, Slot::Cage]
+                .into_iter()
+                .find(|s| project.source(*s).is_some())
+        {
+            self.shown = other;
+        }
+    }
+
+    /// Makes a step that puts `model` into `slot`; `swap`: what is in Low
+    /// turned out to be the High-Poly.
+    fn put(&mut self, ctx: &egui::Context, slot: Slot, model: Model, swap: bool) {
+        // A changed unit must not lose the model from sight, a second model
+        // of a pair must not move the camera.
+        let first = self.models.iter().all(Option::is_none);
+        let resized = self
+            .model(slot)
+            .is_some_and(|m| m.source.frame != model.source.frame);
+        self.view.fit |= first || resized;
+        let source = model.source.clone();
+        self.troubles[slot as usize] = None;
+        self.history.change(|p| {
+            if swap {
+                let low = p.source(Slot::Low);
+                p.set_source(Slot::High, low);
+            }
+            p.set_source(slot, Some(source));
+        });
+        if swap {
+            self.models.swap(Slot::High as usize, Slot::Low as usize);
+        }
+        // One of the same source is stale: the user opened the file again.
+        let source = model.source.clone();
+        if let Some(old) = self.models[slot as usize].replace(model)
+            && old.source != source
+        {
+            self.keep(old);
+        }
+        self.proposal = None;
+        self.sync(ctx);
+        self.shown = slot;
+        self.unmark();
+    }
+
+    /// The place for a model that was not told one, and whether the model in
+    /// Low goes to High for it: a pair is told apart by the number of
+    /// triangles.
+    fn place(&self, model: &Model) -> (Slot, bool) {
+        if let Some(slot) = slot_from_name(&model.source.path) {
+            return (slot, false);
+        }
+        let project = self.history.now();
+        match (project.source(Slot::Low), project.source(Slot::High)) {
+            (None, _) => (Slot::Low, false),
+            (Some(low), None) => {
+                let count = |m: &Model| m.scene.triangles();
+                let fewer = self
+                    .model(Slot::Low)
+                    .is_some_and(|m| count(model) < count(m));
+                if fewer && slot_from_name(&low.path).is_none() {
+                    (Slot::Low, true)
+                } else {
+                    (Slot::High, false)
+                }
+            }
+            (Some(_), Some(_)) => (self.shown, false),
+        }
+    }
+
+    pub fn accept(&mut self, ctx: &egui::Context) {
+        if let Some(p) = self.proposal.take() {
+            self.put(ctx, p.slot, p.model, false);
+        }
+    }
+
+    pub fn undo(&mut self, ctx: &egui::Context) {
+        // A proposal is the last thing done, though not a step yet.
+        if self.proposal.take().is_some() {
+            self.unmark();
+        } else if self.history.undo() {
+            self.sync(ctx);
+        }
+    }
+
+    pub fn redo(&mut self, ctx: &egui::Context) {
+        if self.history.redo() {
+            self.sync(ctx);
+        }
+    }
+
+    fn job(&mut self, source: Source, fills: Option<Slot>, repair: bool) -> (u64, Arc<AtomicBool>) {
+        self.next_job += 1;
+        let cancelled = Arc::new(AtomicBool::new(false));
+        self.jobs.push(Job {
+            number: self.next_job,
+            source,
+            fills,
+            repair,
+            cancelled: Arc::clone(&cancelled),
+        });
+        (self.next_job, cancelled)
+    }
+
+    /// Opens a file for the user. `slot` None finds the place by itself.
+    pub fn open(
+        &mut self,
+        ctx: &egui::Context,
+        path: PathBuf,
+        slot: Option<Slot>,
+        frame: Option<Frame>,
+    ) {
+        let source = Source {
+            frame: frame.or_else(|| Format::of(&path).and_then(Format::guess)),
+            path,
+            repair: None,
+        };
+        self.read(ctx, source, slot, false);
+    }
+
+    /// Reads a model aside. `fill`: the project has it already.
+    fn read(&mut self, ctx: &egui::Context, source: Source, slot: Option<Slot>, fill: bool) {
+        let (job, cancelled) = self.job(source.clone(), slot.filter(|_| fill), false);
+        let (send, wake) = (self.news.0.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let result = guarded(|| {
+                // A project of someone else must not reach for the network,
+                // which would tell the name of the user.
+                if fill && is_network(&source.path) {
+                    return Err(Error::Io {
+                        file: source.path.clone(),
+                        reason: "network".to_owned(),
+                    });
+                }
+                let stop = || cancelled.load(Ordering::Relaxed);
+                let mut scene = peltit_mesh::load(&source.path, source.frame, &stop)?;
+                if let Some(what) = source.repair {
+                    mend(&mut scene, what, &stop)?;
+                }
+                let model = Model::new(source, scene);
+                if stop() {
+                    return Err(Error::Cancelled);
+                }
+                Ok(model)
+            });
+            let _ = send.send(News::Read {
+                job,
+                slot,
+                result: Box::new(result),
+            });
+            wake.request_repaint();
+        });
+    }
+
+    /// Works out a repair of the shown model and proposes it.
+    pub fn repair(&mut self, ctx: &egui::Context, what: Repair) {
+        let slot = self.shown;
+        let Some(model) = self.model(slot).cloned() else {
+            return;
+        };
+        let (job, cancelled) = self.job(model.source.clone(), None, true);
+        let (send, wake) = (self.news.0.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let mut done = Repaired::default();
+            let result = guarded(|| {
+                let mut scene = Scene::clone(&model.scene);
+                done = mend(&mut scene, what, &|| cancelled.load(Ordering::Relaxed))?;
+                let source = Source {
+                    repair: Some(what),
+                    ..model.source.clone()
+                };
+                Ok(Model::new(source, scene))
+            });
+            let news = match result {
+                Ok(mended) => News::Repaired {
+                    job,
+                    from: model.number,
+                    proposal: Box::new(Proposal {
+                        slot,
+                        model: mended,
+                        done,
+                    }),
+                },
+                Err(e) => News::Read {
+                    job,
+                    slot: Some(slot),
+                    result: Box::new(Err(e)),
+                },
+            };
+            let _ = send.send(news);
+            wake.request_repaint();
+        });
+    }
+
+    /// Proposes a repair at once, for a small model.
+    pub fn repair_now(&mut self, what: Repair) {
+        let slot = self.shown;
+        let Some(model) = self.model(slot) else {
+            return;
+        };
+        let mut scene = Scene::clone(&model.scene);
+        if let Ok(done) = mend(&mut scene, what, &|| false) {
+            let source = Source {
+                repair: Some(what),
+                ..model.source.clone()
+            };
+            let model = Model::new(source, scene);
+            self.proposal = Some(Proposal { slot, model, done });
+        }
+    }
+
+    fn finish(&mut self, job: u64) -> Option<Job> {
+        let at = self.jobs.iter().position(|j| j.number == job)?;
+        Some(self.jobs.remove(at))
+    }
+}
+
+/// Repairs every part of `scene`.
+fn mend(scene: &mut Scene, what: Repair, stop: &dyn Fn() -> bool) -> Result<Repaired, Error> {
+    let mut done = Repaired::default();
+    for part in &mut scene.parts {
+        if stop() {
+            return Err(Error::Cancelled);
+        }
+        let (mended, by) = peltit_mesh::repair(part, what);
+        *part = mended;
+        done.joined += by.joined;
+        done.removed += by.removed;
+        done.turned += by.turned;
+        done.normals += by.normals;
+    }
+    scene.parts.retain(|p| !p.triangles.is_empty());
+    Ok(done)
+}
+
+/// A fault of a reader must end its job, not leave it running forever.
+fn guarded(work: impl FnOnce() -> Result<Model, Error>) -> Result<Model, Error> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
+        .unwrap_or_else(|_| Err(Error::Damaged("internal error".to_owned())))
+}
+
+impl PeltItApp {
+    /// Takes files dropped on the window and the news of the threads.
+    pub(crate) fn tend_asset(&mut self, ctx: &egui::Context) {
+        let dropped = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .map(|f| f.path().to_owned())
+                .collect::<Vec<_>>()
+        });
+        if !dropped.is_empty() && self.tour.is_none() {
+            self.page = Page::Asset;
+            self.open_files(ctx, dropped);
+        }
+        while let Ok(news) = self.asset.news.1.try_recv() {
+            match news {
+                News::Picked(files, slot) => self.open_models(ctx, files, slot),
+                News::ProjectPicked(file) => self.read_project(ctx, file),
+                News::ProjectRead(file, result) => self.project_read(ctx, file, *result),
+                News::SaveAs(file) => self.save_as(file),
+                News::Read { job, slot, result } => {
+                    // A job of a project that was closed is not on the list.
+                    if let Some(job) = self.asset.finish(job) {
+                        self.model_read(ctx, &job, slot, *result);
+                    }
+                }
+                News::Repaired {
+                    job,
+                    proposal,
+                    from,
+                } => {
+                    let current = self.asset.model(proposal.slot).map(|m| m.number);
+                    if self.asset.finish(job).is_some() && current == Some(from) {
+                        self.asset.show(proposal.slot);
+                        self.asset.unmark();
+                        self.asset.proposal = Some(*proposal);
+                    }
+                }
+            }
+        }
+    }
+
+    fn model_read(
+        &mut self,
+        ctx: &egui::Context,
+        job: &Job,
+        slot: Option<Slot>,
+        result: Result<Model, Error>,
+    ) {
+        match result {
+            Ok(model) => {
+                if let Some(slot) = job.fills {
+                    self.asset.view.fit |= self.asset.models.iter().all(Option::is_none);
+                    if self.asset.history.now().source(slot).as_ref() == Some(&model.source) {
+                        self.asset.models[slot as usize] = Some(model);
+                    } else {
+                        self.asset.keep(model);
+                    }
+                    return;
+                }
+                self.note(Event::ModelOpened {
+                    file: job.file(),
+                    triangles: model.scene.triangles().to_string(),
+                });
+                let (slot, swap) = match slot {
+                    Some(slot) => (slot, false),
+                    None => self.asset.place(&model),
+                };
+                self.asset.put(ctx, slot, model, swap);
+            }
+            // Cancelled by the user: the project still names it.
+            Err(Error::Cancelled) => {
+                if let Some(slot) = job.fills
+                    && self.asset.history.now().source(slot).as_ref() == Some(&job.source)
+                {
+                    let text = self.tr.tr("model-not-read");
+                    self.asset.troubles[slot as usize] = Some((job.source.clone(), text));
+                }
+            }
+            Err(e) => {
+                let file = job.file();
+                let reason = if matches!(&e, Error::Io { reason, .. } if reason == "network") {
+                    self.tr.tr("model-error-network")
+                } else {
+                    self.reason(&e)
+                };
+                let text = self
+                    .tr
+                    .tr_args("model-failed", &[("file", &file), ("reason", &reason)]);
+                if let Some(slot) = job.fills {
+                    self.asset.troubles[slot as usize] = Some((job.source.clone(), text.clone()));
+                }
+                self.note(Event::ModelFailed { file, reason });
+                self.say(Level::Error, text);
+            }
+        }
+    }
+
+    /// Opens what was dropped or named at the start: models and a project.
+    pub(crate) fn open_files(&mut self, ctx: &egui::Context, files: Vec<PathBuf>) {
+        let is_project = |p: &PathBuf| {
+            p.extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case(peltit_project::EXTENSION))
+        };
+        let (projects, models): (Vec<_>, Vec<_>) = files.into_iter().partition(is_project);
+        if let Some(project) = projects.into_iter().next() {
+            self.leave_for(ctx, crate::project::Next::Open(project));
+        } else {
+            self.open_models(ctx, models, None);
+        }
+    }
+
+    pub(crate) fn open_models(
+        &mut self,
+        ctx: &egui::Context,
+        files: Vec<PathBuf>,
+        slot: Option<Slot>,
+    ) {
+        for path in files {
+            self.asset.open(ctx, path, slot, None);
+        }
+    }
+
+    fn reason(&self, e: &Error) -> String {
+        let tr = &self.tr;
+        match e {
+            Error::Format => tr.tr("model-error-format"),
+            Error::Io { reason, .. } => tr.tr_args("model-error-io", &[("reason", reason)]),
+            Error::TooLarge(mb) => tr.tr_args("model-error-large", &[("size", &mb.to_string())]),
+            Error::Damaged(reason) => tr.tr_args("model-error-damaged", &[("reason", reason)]),
+            Error::Extension(name) => tr.tr_args("model-error-extension", &[("name", name)]),
+            Error::Empty => tr.tr("model-error-empty"),
+            Error::Cancelled => String::new(),
+        }
+    }
+
+    /// Opens the file dialog of the system when a button asked for it. The
+    /// dialog is made here, as macOS wants, and waited for aside.
+    pub(crate) fn file_dialog(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+        let Some(slot) = self.asset.ask.take() else {
+            return;
+        };
+        let dialog = rfd::AsyncFileDialog::new()
+            .set_title(self.tr.tr("model-open"))
+            .add_filter(self.tr.tr("model-files"), &peltit_mesh::EXTENSIONS)
+            .set_parent(frame);
+        let (send, wake) = (self.asset.news.0.clone(), ctx.clone());
+        let files = dialog.pick_files();
+        std::thread::spawn(move || {
+            if let Some(files) = pollster::block_on(files) {
+                let files = files.iter().map(|f| f.path().to_owned()).collect();
+                let _ = send.send(News::Picked(files, slot));
+                wake.request_repaint();
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_name_of_a_file_tells_its_place() {
+        for (name, slot) in [
+            ("sword_high.fbx", Some(Slot::High)),
+            ("Sword-LP.obj", Some(Slot::Low)),
+            ("sword_low_cage.obj", Some(Slot::Cage)),
+            ("меч_low_v2.glb", Some(Slot::Low)),
+            ("highway.obj", None),
+            ("slow.stl", None),
+        ] {
+            assert_eq!(slot_from_name(Path::new(name)), slot, "{name}");
+        }
+    }
+}

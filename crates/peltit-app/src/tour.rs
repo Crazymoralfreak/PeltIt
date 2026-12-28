@@ -5,13 +5,37 @@
 //! button was pressed.
 
 use eframe::egui::{self, Rect, Vec2, vec2};
+use peltit_project::Slot;
 use peltit_ui_kit::controls::{self, Button, DialogAnswer, Kind};
 
-use crate::{Page, PeltItApp};
+use crate::asset::Asset;
+use crate::{Page, PeltItApp, sample};
 
-/// The tour of the window, as named in the settings.
-const WINDOW: &str = "window";
 const HINT_WIDTH: f32 = 300.0;
+
+/// The tours there are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Course {
+    Window,
+    Import,
+}
+
+impl Course {
+    /// The name in the settings.
+    pub fn id(self) -> &'static str {
+        match self {
+            Course::Window => "window",
+            Course::Import => "import",
+        }
+    }
+
+    fn steps(self) -> &'static [Step] {
+        match self {
+            Course::Window => &WINDOW,
+            Course::Import => &IMPORT,
+        }
+    }
+}
 
 /// Something a tour can show. The screen marks it where it draws it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -21,6 +45,11 @@ pub enum Target {
     NavHelp,
     Themes,
     Layout,
+    Undo,
+    Shading,
+    Faults,
+    Repair,
+    Apply,
 }
 
 /// What finishes a step.
@@ -29,6 +58,12 @@ enum Done {
     Opened(Page),
     ThemeChanged,
     LayoutChanged,
+    /// The sides of the faces are shown.
+    Facing,
+    Marked,
+    Proposed,
+    Repaired,
+    Undone,
 }
 
 /// One step of a tour.
@@ -39,7 +74,7 @@ struct Step {
     done: Done,
 }
 
-const STEPS: [Step; 5] = [
+const WINDOW: [Step; 5] = [
     Step {
         target: Target::NavSettings,
         page: None,
@@ -67,6 +102,29 @@ const STEPS: [Step; 5] = [
     },
 ];
 
+const fn on_asset(target: Target, done: Done) -> Step {
+    Step {
+        target,
+        page: Some(Page::Asset),
+        done,
+    }
+}
+
+/// Goes over a model of its own, see `sample`.
+const IMPORT: [Step; 5] = [
+    on_asset(Target::Shading, Done::Facing),
+    on_asset(Target::Faults, Done::Marked),
+    on_asset(Target::Repair, Done::Proposed),
+    on_asset(Target::Apply, Done::Repaired),
+    on_asset(Target::Undo, Done::Undone),
+];
+
+/// What the user had open while a tour shows a model of its own.
+pub struct Stash {
+    pub asset: Asset,
+    layouts: crate::layout::Layouts,
+}
+
 impl Step {
     fn text_keys(&self) -> (&'static str, &'static str) {
         match self.target {
@@ -75,6 +133,11 @@ impl Step {
             Target::NavAsset => ("tour-asset", "tour-asset-text"),
             Target::Layout => ("tour-layout", "tour-layout-text"),
             Target::NavHelp => ("tour-help", "tour-help-text"),
+            Target::Undo => ("tour-undo", "tour-undo-text"),
+            Target::Shading => ("tour-facing", "tour-facing-text"),
+            Target::Faults => ("tour-faults", "tour-faults-text"),
+            Target::Repair => ("tour-repair", "tour-repair-text"),
+            Target::Apply => ("tour-apply", "tour-apply-text"),
         }
     }
 }
@@ -88,7 +151,19 @@ fn slot(target: Target) -> egui::Id {
 pub fn mark(response: &egui::Response, target: Target) {
     let ctx = &response.ctx;
     let place = (response.rect, ctx.cumulative_pass_nr());
-    ctx.data_mut(|d| d.insert_temp(slot(target), place));
+    let wanted = ctx.data_mut(|d| {
+        d.insert_temp(slot(target), place);
+        d.get_temp(wanted()) == Some((target, place.1))
+    });
+    if wanted {
+        // It may lie outside of what a small window shows of its panel.
+        response.scroll_to_me(None);
+    }
+}
+
+/// Where the lit target is kept, with the pass it is wanted in.
+fn wanted() -> egui::Id {
+    egui::Id::unique("tour-wanted")
 }
 
 /// Where `target` is in the frame being drawn.
@@ -99,6 +174,7 @@ pub fn place(ctx: &egui::Context, target: Target) -> Option<Rect> {
 
 /// A tour under way.
 pub struct Tour {
+    pub course: Course,
     pub step: usize,
     /// The theme and layout when the step began.
     before: (String, String),
@@ -115,28 +191,52 @@ enum Ask {
 }
 
 impl PeltItApp {
-    /// Starts the tour, or goes on from where it was paused.
-    pub(crate) fn start_tour(&mut self) {
-        let progress = self.settings.tours.get(WINDOW).cloned().unwrap_or_default();
-        let step = if progress.passed || progress.step >= STEPS.len() {
+    /// Starts a tour, or goes on from where it was paused.
+    pub(crate) fn start_tour(&mut self, course: Course) {
+        self.end_tour();
+        let progress = self.settings.tours.get(course.id());
+        let progress = progress.cloned().unwrap_or_default();
+        let step = if progress.passed || progress.step >= course.steps().len() {
             0
         } else {
             progress.step
         };
-        self.enter_step(step);
+        self.enter_step(course, step, true);
     }
 
-    fn enter_step(&mut self, step: usize) {
-        let progress = self.settings.tours.entry(WINDOW.to_owned()).or_default();
-        let Some(next) = STEPS.get(step) else {
+    /// Gives back what the user had open.
+    pub(crate) fn end_tour(&mut self) {
+        self.tour = None;
+        if let Some(stash) = self.stash.take() {
+            self.asset = stash.asset;
+            self.layouts = stash.layouts;
+        }
+    }
+
+    /// `jump`: the step before was not done, so what it leaves behind has to
+    /// be made.
+    fn enter_step(&mut self, course: Course, step: usize, jump: bool) {
+        let progress = self.settings.tours.entry(course.id().to_owned());
+        let progress = progress.or_default();
+        let Some(next) = course.steps().get(step) else {
             progress.step = 0;
             progress.passed = true;
-            self.tour = None;
+            self.end_tour();
             let text = self.tr.tr("tour-passed");
             self.say(crate::journal::Level::Info, text);
             return;
         };
         progress.step = step;
+        if course == Course::Import && jump {
+            let asset = sample::asset(self.asset.view.render.clone(), step);
+            let asset = std::mem::replace(&mut self.asset, asset);
+            if self.stash.is_none() {
+                self.stash = Some(Stash {
+                    asset,
+                    layouts: std::mem::take(&mut self.layouts),
+                });
+            }
+        }
         if let Some(page) = next.page {
             self.page = page;
         } else if next.done == Done::Opened(self.page) {
@@ -148,6 +248,7 @@ impl PeltItApp {
             };
         }
         self.tour = Some(Tour {
+            course,
             step,
             before: (self.settings.theme.clone(), self.layouts.chosen.clone()),
             hint: vec2(HINT_WIDTH, 150.0),
@@ -179,10 +280,13 @@ impl PeltItApp {
         if start || later || answer == DialogAnswer::Dismissed {
             self.first_run = false;
             // Not offered again; the help page has the button.
-            self.settings.tours.entry(WINDOW.to_owned()).or_default();
+            self.settings
+                .tours
+                .entry(Course::Window.id().to_owned())
+                .or_default();
         }
         if start {
-            self.start_tour();
+            self.start_tour(Course::Window);
         }
     }
 
@@ -192,21 +296,32 @@ impl PeltItApp {
         let Some(tour) = &self.tour else {
             return;
         };
-        let Some(step) = STEPS.get(tour.step) else {
-            self.tour = None;
+        let (course, at) = (tour.course, tour.step);
+        let Some(step) = course.steps().get(at) else {
+            self.end_tour();
             return;
         };
+        let asset = &self.asset;
         let done = match step.done {
             Done::Opened(page) => self.page == page,
             Done::ThemeChanged => self.settings.theme != tour.before.0,
             Done::LayoutChanged => self.layouts.chosen != tour.before.1,
+            Done::Facing => asset.view.shading == peltit_render::Shading::Facing,
+            Done::Marked => asset.view.marked.is_some(),
+            Done::Proposed => asset.proposal.is_some(),
+            Done::Repaired => Slot::ALL.into_iter().any(|s| {
+                let source = asset.history.now().source(s);
+                source.is_some_and(|s| s.repair.is_some())
+            }),
+            Done::Undone => asset.history.can_redo(),
         };
         if done {
-            self.enter_step(tour.step + 1);
+            self.enter_step(course, at + 1, false);
             ctx.request_repaint();
             return;
         }
-        let at = tour.step;
+        let pass = ctx.cumulative_pass_nr() + 1;
+        ctx.data_mut(|d| d.insert_temp(wanted(), (step.target, pass)));
         let hint = tour.hint;
         let Some(target) = place(ctx, step.target) else {
             // The user went to another page: bring the target back.
@@ -229,12 +344,12 @@ impl PeltItApp {
         let screen = ctx.content_rect();
         dim(ctx, id, screen, lit);
 
-        let (texts, last) = (step.text_keys(), at + 1 == STEPS.len());
+        let (texts, last) = (step.text_keys(), at + 1 == course.steps().len());
         let (corner, toward) = beside(
             screen,
             target.expand(5.0),
             hint,
-            step.target == Target::Layout,
+            matches!(step.target, Target::Layout | Target::Shading),
         );
         let mut ask = ctx
             .input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
@@ -255,7 +370,7 @@ impl PeltItApp {
                             "tour-step",
                             &[
                                 ("step", &(at + 1).to_string()),
-                                ("steps", &STEPS.len().to_string()),
+                                ("steps", &course.steps().len().to_string()),
                             ],
                         );
                         controls::hint(ui, &number);
@@ -300,10 +415,10 @@ impl PeltItApp {
             ctx.request_repaint();
         }
         match ask {
-            Some(Ask::Back) => self.enter_step(at.saturating_sub(1)),
-            Some(Ask::Next) => self.enter_step(at + 1),
+            Some(Ask::Back) => self.enter_step(course, at.saturating_sub(1), true),
+            Some(Ask::Next) => self.enter_step(course, at + 1, true),
             Some(Ask::Pause) => {
-                self.tour = None;
+                self.end_tour();
                 let text = self.tr.tr("tour-paused");
                 self.say(crate::journal::Level::Info, text);
             }
@@ -398,7 +513,7 @@ pub fn last_place(ctx: &egui::Context, target: Target) -> Option<Rect> {
 #[cfg(test)]
 impl Tour {
     pub fn target(&self) -> Option<Target> {
-        STEPS.get(self.step).map(|s| s.target)
+        self.course.steps().get(self.step).map(|s| s.target)
     }
 }
 

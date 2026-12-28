@@ -24,6 +24,14 @@ pub fn parse(
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Scene, Error> {
     let bad = |e: gltf::Error| damaged(e.to_string());
+    // The crate takes 12 from this length without a look at it.
+    if let Some(length) = bytes
+        .strip_prefix(b"glTF")
+        .and_then(|b| b.get(4..8)?.try_into().ok())
+        && u32::from_le_bytes(length) < 12
+    {
+        return Err(damaged("the header is too short"));
+    }
     let gltf::Gltf { document, blob } =
         gltf::Gltf::from_slice_without_validation(bytes).map_err(bad)?;
     let mut json = document.into_json();

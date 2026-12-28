@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! STL, text and binary: triangles only. Its units are not known; they are
-//! taken as millimetres, as 3D printing does, and Z is up.
+//! STL, text and binary: triangles only.
 
 use glam::Vec3;
 
@@ -26,16 +25,12 @@ pub fn parse(bytes: &[u8]) -> Result<Scene, Error> {
     if places.len() > MAX_COUNT {
         return Err(damaged("too many triangles"));
     }
-    let points: Vec<Vec3> = places
-        .into_iter()
-        .map(|p| Vec3::new(p.x, p.z, -p.y) * 0.001)
-        .collect();
-    let triangles: Vec<[u32; 3]> = (0..points.len() as u32 / 3)
+    let triangles: Vec<[u32; 3]> = (0..places.len() as u32 / 3)
         .map(|t| [t * 3, t * 3 + 1, t * 3 + 2])
         .collect();
     let mut part = Part {
         polygons: (0..triangles.len() as u32).collect(),
-        points,
+        points: places,
         triangles,
         ..Part::default()
     };

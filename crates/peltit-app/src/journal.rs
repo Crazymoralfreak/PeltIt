@@ -34,6 +34,11 @@ pub enum Event {
     UpdateFailed { reason: String },
     ReportSaved { file: String },
     WriteFailed { reason: String },
+    ProjectOpened { file: String },
+    ProjectSaved { file: String },
+    ProjectRecovered { file: String },
+    ModelOpened { file: String, triangles: String },
+    ModelFailed { file: String, reason: String },
 }
 
 impl Event {
@@ -42,7 +47,7 @@ impl Event {
             Event::FellBack | Event::SettingsReset { .. } | Event::UpdateFailed { .. } => {
                 Level::Warning
             }
-            Event::Crashed | Event::WriteFailed { .. } => Level::Error,
+            Event::Crashed | Event::WriteFailed { .. } | Event::ModelFailed { .. } => Level::Error,
             _ => Level::Info,
         }
     }
@@ -59,6 +64,11 @@ impl Event {
             Event::UpdateFailed { .. } => "journal-update-failed",
             Event::ReportSaved { .. } => "journal-report-saved",
             Event::WriteFailed { .. } => "journal-write-failed",
+            Event::ProjectOpened { .. } => "journal-project-opened",
+            Event::ProjectSaved { .. } => "journal-project-saved",
+            Event::ProjectRecovered { .. } => "journal-project-recovered",
+            Event::ModelOpened { .. } => "journal-model-opened",
+            Event::ModelFailed { .. } => "journal-model-failed",
         }
     }
 
@@ -66,7 +76,15 @@ impl Event {
         let args: Vec<(&str, &str)> = match self {
             Event::Started { version, system } => vec![("version", version), ("system", system)],
             Event::Graphics { name } => vec![("name", name)],
-            Event::SettingsReset { file } | Event::ReportSaved { file } => vec![("file", file)],
+            Event::SettingsReset { file }
+            | Event::ReportSaved { file }
+            | Event::ProjectOpened { file }
+            | Event::ProjectSaved { file }
+            | Event::ProjectRecovered { file } => vec![("file", file)],
+            Event::ModelOpened { file, triangles } => {
+                vec![("file", file), ("count", triangles)]
+            }
+            Event::ModelFailed { file, reason } => vec![("file", file), ("reason", reason)],
             Event::UpdateFound { version } => vec![("version", version)],
             Event::UpdateFailed { reason } | Event::WriteFailed { reason } => {
                 vec![("reason", reason)]

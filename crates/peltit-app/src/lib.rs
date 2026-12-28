@@ -2,6 +2,7 @@
 
 //! The window of PeltIt: navigation, pages and what they share.
 
+mod asset;
 mod fonts;
 #[cfg(debug_assertions)]
 mod gallery;
@@ -10,11 +11,15 @@ mod journal;
 mod layout;
 mod measure;
 mod pages;
+mod parameters;
+mod project;
 mod report;
+mod sample;
 mod saver;
 mod toast;
 mod tour;
 mod updates;
+mod view3d;
 
 pub use measure::Measure;
 
@@ -98,10 +103,15 @@ struct PeltItApp {
     toasts: Vec<toast::Toast>,
     report: Option<report::Report>,
     updater: updates::Updater,
+    /// Before the saver is dropped the last copy must be written, so this
+    /// stands after it.
+    keeper: project::Keeper,
+    asset: asset::Asset,
     layouts: layout::Layouts,
     /// The layouts as last given to the saver.
     layouts_saved: String,
     tour: Option<tour::Tour>,
+    stash: Option<tour::Stash>,
     /// The tour is still to be offered.
     first_run: bool,
     help_article: &'static str,
@@ -133,9 +143,12 @@ impl PeltItApp {
             toasts: Vec::new(),
             report: None,
             updater: updates::Updater::new(),
+            keeper: project::Keeper::default(),
+            asset: asset::Asset::default(),
             layouts: layout::Layouts::default(),
             layouts_saved: String::new(),
             tour: None,
+            stash: None,
             first_run: false,
             help_article: peltit_help::DEFAULT,
             help_query: String::new(),
@@ -189,7 +202,9 @@ impl PeltItApp {
             self.help_article = help::article_for(self.page);
             self.page = Page::Help;
         }
-        self.take_writer_news();
+        self.take_writer_news(&ctx);
+        self.tend_asset(&ctx);
+        self.tend_project(&ctx);
         self.navigation(ui);
         match self.page {
             Page::Asset => self.asset_page(ui),
@@ -201,6 +216,7 @@ impl PeltItApp {
             Page::Gallery => self.gallery_page(ui),
         }
         self.report_dialog(&ctx);
+        self.project_dialogs(&ctx);
         self.update_dialog(&ctx);
         self.tour_offer(&ctx);
         self.tour_overlay(&ctx);
@@ -268,13 +284,16 @@ impl PeltItApp {
     }
 
     /// What the thread that writes files has to say.
-    fn take_writer_news(&mut self) {
+    fn take_writer_news(&mut self, ctx: &egui::Context) {
         let news: Vec<_> = self
             .saver
             .iter()
             .flat_map(|s| s.written.try_iter())
             .collect();
         for item in news {
+            if matches!(item, saver::Written::ProjectFailed(_)) {
+                self.save_failed();
+            }
             let (level, text) = match item {
                 saver::Written::Report(file) => {
                     if let Some(folder) = file.parent() {
@@ -286,7 +305,11 @@ impl PeltItApp {
                     self.note(event);
                     (journal::Level::Info, self.tr.tr("report-saved"))
                 }
-                saver::Written::Failed(reason) => {
+                saver::Written::Project(file, project) => {
+                    self.project_saved(ctx, file, *project);
+                    continue;
+                }
+                saver::Written::ProjectFailed(reason) | saver::Written::Failed(reason) => {
                     let text = self.tr.tr_args("write-failed", &[("reason", &reason)]);
                     self.note(journal::Event::WriteFailed { reason });
                     (journal::Level::Error, text)
@@ -306,6 +329,7 @@ impl PeltItApp {
             }
             self.layouts_saved = self.layouts.to_text();
         }
+        self.begin_project();
         self.note(journal::Event::Started {
             version: env!("CARGO_PKG_VERSION").to_owned(),
             system: format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
@@ -386,7 +410,7 @@ fn shrink(icon: &egui::IconData, side: usize) -> Option<egui::ColorImage> {
 }
 
 impl eframe::App for PeltItApp {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         if let Some((out, results)) = self.measuring.as_mut().and_then(|m| m.frame(ui.ctx())) {
             if let Err(e) = std::fs::write(&out, results.to_json()) {
                 eprintln!("peltit: {}: {e}", out.display());
@@ -394,6 +418,9 @@ impl eframe::App for PeltItApp {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
         }
         self.draw(ui);
+        let ctx = ui.ctx().clone();
+        self.file_dialog(&ctx, frame);
+        self.project_file_dialog(&ctx, frame);
     }
 }
 
@@ -418,7 +445,12 @@ fn software_adapter(
 
 /// Opens the window and returns when it is closed. If the graphics card
 /// cannot be used, the window opens again with software rendering.
-pub fn run(software: bool, measure: Option<Measure>) -> eframe::Result {
+/// `files`: a project or models to open.
+pub fn run(
+    software: bool,
+    measure: Option<Measure>,
+    files: Vec<std::path::PathBuf>,
+) -> eframe::Result {
     // Without a home folder the window still opens; it keeps no settings.
     let paths = Paths::detect().ok();
     let (settings, notice) = paths
@@ -437,6 +469,7 @@ pub fn run(software: bool, measure: Option<Measure>) -> eframe::Result {
             software,
             fell_back,
             measure.clone(),
+            files.clone(),
         )
     };
     match open(software, false) {
@@ -452,10 +485,21 @@ fn run_window(
     software: bool,
     fell_back: bool,
     measure: Option<Measure>,
+    files: Vec<std::path::PathBuf>,
 ) -> eframe::Result {
     let mut wgpu_options = WgpuConfiguration::default();
-    if software && let WgpuSetup::CreateNew(setup) = &mut wgpu_options.wgpu_setup {
-        setup.native_adapter_selector = Some(Arc::new(software_adapter));
+    if let WgpuSetup::CreateNew(setup) = &mut wgpu_options.wgpu_setup {
+        if software {
+            setup.native_adapter_selector = Some(Arc::new(software_adapter));
+        }
+        // Models of millions of triangles need larger buffers than the 256 MB
+        // a device gives unless asked.
+        let usual = Arc::clone(&setup.device_descriptor);
+        setup.device_descriptor = Arc::new(move |adapter| {
+            let mut descriptor = usual(adapter);
+            descriptor.required_limits.max_buffer_size = adapter.limits().max_buffer_size;
+            descriptor
+        });
     }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -476,6 +520,7 @@ fn run_window(
             let mut app = PeltItApp::new(paths, settings, notice);
             let look = peltit_system::appearance();
             app.system = SystemLook::new(look.accent.map(|c| (c.0, c.1, c.2)), look.high_contrast);
+            app.asset.view.render = cc.wgpu_render_state.clone();
             app.fell_back = fell_back;
             app.measuring = measure.map(measure::Measuring::new);
             app.graphics = cc.wgpu_render_state.as_ref().map(|state| {
@@ -486,6 +531,7 @@ fn run_window(
                 )
             });
             app.begin(&cc.egui_ctx);
+            app.open_files(&cc.egui_ctx, files);
             Ok(Box::new(app))
         }),
     )

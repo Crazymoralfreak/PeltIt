@@ -58,7 +58,14 @@ pub(crate) fn column(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
 impl PeltItApp {
     pub(crate) fn asset_page(&mut self, ui: &mut Ui) {
         let title = self.tr.tr("page-asset");
-        header_with(ui, &title, |ui| self.layout_menu(ui));
+        header_with(ui, &title, |ui| {
+            self.layout_menu(ui);
+            let open = Button::new(self.tr.tr("model-open")).icon(Icon::IMPORT);
+            if ui.add(open).clicked() {
+                self.asset.ask = Some(None);
+            }
+            self.project_buttons(ui);
+        });
         self.panels(ui);
     }
 

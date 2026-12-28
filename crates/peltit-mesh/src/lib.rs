@@ -140,7 +140,13 @@ fn read_file(path: &Path) -> Result<Vec<u8>, Error> {
 }
 
 /// Reads a model. `cancelled` is asked now and then.
-pub fn load(path: &Path, cancelled: &dyn Fn() -> bool) -> Result<Scene, Error> {
+/// `frame` counts only for formats that do not name theirs; without it the
+/// usual one is taken.
+pub fn load(
+    path: &Path,
+    frame: Option<Frame>,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Scene, Error> {
     let format = Format::of(path).ok_or(Error::Format)?;
     let bytes = read_file(path)?;
     if cancelled() {
@@ -150,7 +156,7 @@ pub fn load(path: &Path, cancelled: &dyn Fn() -> bool) -> Result<Scene, Error> {
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
-    parse(&bytes, format, &name, path.parent(), cancelled)
+    parse(&bytes, format, &name, path.parent(), frame, cancelled)
 }
 
 /// Reads a model from memory. Without a `folder` the buffers of a glTF must
@@ -160,6 +166,7 @@ pub fn parse(
     format: Format,
     name: &str,
     folder: Option<&Path>,
+    frame: Option<Frame>,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Scene, Error> {
     let mut scene = match format {
@@ -179,8 +186,66 @@ pub fn parse(
             name.clone_into(&mut part.name);
         }
     }
+    if let Some(usual) = format.guess() {
+        let frame = frame
+            .filter(|f| f.unit.is_finite() && f.unit > 0.0)
+            .unwrap_or(usual);
+        scene.reframe(frame);
+    }
     scene.notes.dedup();
     Ok(scene)
+}
+
+/// What a file does not say about itself.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Frame {
+    /// Metres in one unit of the file.
+    pub unit: f32,
+    pub z_up: bool,
+}
+
+impl Format {
+    /// The usual frame of files that do not name theirs; None for those that
+    /// do.
+    pub fn guess(self) -> Option<Frame> {
+        match self {
+            Format::Obj => Some(Frame {
+                unit: 1.0,
+                z_up: false,
+            }),
+            // As 3D printing has it.
+            Format::Stl => Some(Frame {
+                unit: 0.001,
+                z_up: true,
+            }),
+            Format::Gltf | Format::Fbx => None,
+        }
+    }
+}
+
+impl Scene {
+    pub fn triangles(&self) -> usize {
+        self.parts.iter().map(|p| p.triangles.len()).sum()
+    }
+
+    /// Brings a scene of OBJ or STL to metres and Y up.
+    fn reframe(&mut self, frame: Frame) {
+        let turn = |v: Vec3| {
+            if frame.z_up {
+                Vec3::new(v.x, v.z, -v.y)
+            } else {
+                v
+            }
+        };
+        for part in &mut self.parts {
+            for p in &mut part.points {
+                *p = turn(*p) * frame.unit;
+            }
+            for n in part.normals.iter_mut().flatten() {
+                *n = turn(*n);
+            }
+        }
+    }
 }
 
 impl Part {

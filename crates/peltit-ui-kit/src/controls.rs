@@ -7,8 +7,8 @@
 use std::sync::Arc;
 
 use egui::{
-    Align2, Color32, CornerRadius, FontFamily, FontId, Id, Rect, Response, Role, Sense, Stroke,
-    StrokeKind, Ui, Vec2, Widget, WidgetInfo, vec2,
+    Color32, CornerRadius, FontFamily, FontId, Id, Rect, Response, Role, Sense, Stroke, StrokeKind,
+    Ui, Vec2, Widget, WidgetInfo, vec2,
 };
 
 use crate::{CARD_RADIUS, Icon, Palette, RADIUS};
@@ -224,13 +224,52 @@ fn line(
         if let Some(icon) = icon {
             icon.paint(ui.painter(), box_, ink);
         }
-        ui.painter().text(
-            egui::pos2(rect.left() + 38.0, rect.center().y),
-            Align2::LEFT_CENTER,
-            label,
-            font,
-            ink,
-        );
+        let galley = short(ui, label, font, ink, rect.width() - 46.0);
+        let y = rect.center().y - galley.size().y / 2.0;
+        ui.painter()
+            .galley(egui::pos2(rect.left() + 38.0, y), galley, ink);
+        focus_ring(ui, &p, rect, RADIUS, &response);
+    }
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// One line of text that ends with an ellipsis where the room ends.
+fn short(
+    ui: &Ui,
+    text: &str,
+    font: FontId,
+    ink: Color32,
+    width: f32,
+) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, ink);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(0.0));
+    ui.painter().layout_job(job)
+}
+
+/// A line of a list with a name and a quiet detail under it, `width` wide.
+pub fn entry(ui: &mut Ui, name: &str, detail: &str, on: bool, width: f32) -> Response {
+    let p = palette(ui);
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 46.0), Sense::click());
+    let enabled = ui.is_enabled();
+    let label = format!("{name}: {detail}");
+    response.widget_info(|| WidgetInfo::selected(Role::ListItem, enabled, on, &label));
+    if ui.is_rect_visible(rect) {
+        let t = hover(ui, &response);
+        let (fill, ink, quiet) = if on {
+            let ink = p.ink_on_soft(p.accent);
+            (p.soft(p.accent), ink, ink)
+        } else {
+            let fill = Color32::TRANSPARENT.lerp_to_gamma(p.control(), t);
+            (fill, p.text, p.text_muted)
+        };
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(RADIUS), fill);
+        let room = rect.width() - 20.0;
+        let name = short(ui, name, strong(ui, 13.0), ink, room);
+        let detail = short(ui, detail, FontId::proportional(12.5), quiet, room);
+        let top = rect.min + vec2(10.0, 5.0);
+        ui.painter().galley(top, name, ink);
+        ui.painter().galley(top + vec2(0.0, 18.0), detail, quiet);
         focus_ring(ui, &p, rect, RADIUS, &response);
     }
     response.on_hover_cursor(egui::CursorIcon::PointingHand)

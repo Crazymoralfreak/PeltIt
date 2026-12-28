@@ -33,6 +33,8 @@ macro_rules! article {
 /// All articles, in the order of the list.
 pub const ARTICLES: &[Article] = &[
     article!("start"),
+    article!("models"),
+    article!("projects"),
     article!("panels"),
     article!("settings"),
     article!("updates"),

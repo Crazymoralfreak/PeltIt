@@ -17,7 +17,7 @@ const ALL: [(&[u8], Format); 4] = [
 ];
 
 fn read(bytes: &[u8], format: Format) -> Result<Scene, Error> {
-    parse(bytes, format, "model", None, &|| false)
+    parse(bytes, format, "model", None, None, &|| false)
 }
 
 fn volume(part: &Part) -> f32 {
@@ -271,7 +271,7 @@ fn a_gltf_reaches_only_the_files_beside_it() {
     let read = |uri: &str| {
         let file = inner.join("модель.gltf");
         std::fs::write(&file, text(uri)).unwrap();
-        load(&file, &|| false)
+        load(&file, None, &|| false)
     };
     let scene = read("a%20b.bin").unwrap();
     assert_eq!(scene.parts[0].triangles.len(), 1);
@@ -294,10 +294,33 @@ fn a_gltf_reaches_only_the_files_beside_it() {
 }
 
 #[test]
+fn the_frame_of_a_file_can_be_told() {
+    let frame = Some(Frame {
+        unit: 0.01,
+        z_up: true,
+    });
+    let read = |bytes, format| parse(bytes, format, "", None, frame, &|| false).unwrap();
+    let scene = read(OBJ, Format::Obj);
+    let body = scene
+        .parts
+        .iter()
+        .find(|p| p.name.starts_with("Body"))
+        .unwrap();
+    let (lo, hi) = body.bounds().unwrap();
+    assert!(near(lo, vec3(-0.005, -0.005, -0.02)) && near(hi, vec3(0.005, 0.005, 0.0)));
+    assert_eq!(check(body), []);
+    // A file that names its own frame keeps it.
+    assert_eq!(
+        read(GLB, Format::Gltf),
+        super::parse(GLB, Format::Gltf, "", None, None, &|| false).unwrap()
+    );
+}
+
+#[test]
 fn a_cancel_stops_the_reading() {
     for (bytes, format) in ALL {
         assert_eq!(
-            parse(bytes, format, "", None, &|| true),
+            parse(bytes, format, "", None, None, &|| true),
             Err(Error::Cancelled)
         );
     }

@@ -26,7 +26,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("{what}: {:.0} ms", start.elapsed().as_secs_f64() * 1e3);
         start = Instant::now();
     };
-    let scene = parse(&bytes, Format::Stl, "ball", None, &|| false)?;
+    let scene = parse(&bytes, Format::Stl, "ball", None, None, &|| false)?;
     let part = &scene.parts[0];
     lap(&format!(
         "read {} MB, {} triangles, {} points",

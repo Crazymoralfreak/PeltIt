@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::JoinHandle;
 
+use peltit_project::Project;
 use peltit_settings::{Paths, Settings};
 
 /// The journal is started over once it is this long; one older copy is kept.
@@ -20,12 +21,17 @@ enum Job {
     Journal(String),
     /// Names and contents of the files of a problem report.
     Report(PathBuf, Vec<(String, String)>),
+    Project(PathBuf, Box<Project>),
+    /// The copy for a crash and where its project belongs; None removes it.
+    Copy(PathBuf, Option<Box<(Project, PathBuf)>>),
 }
 
 /// What the writer tells the window.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub enum Written {
     Report(PathBuf),
+    Project(PathBuf, Box<Project>),
+    ProjectFailed(String),
     Failed(String),
 }
 
@@ -57,6 +63,21 @@ impl Saver {
                             Job::Settings(s) => settings = Some(s),
                             Job::Layout(l) => layout = Some(l),
                             Job::Journal(l) => lines.push_str(&l),
+                            Job::Project(path, project) => {
+                                news.push(match peltit_project::save(&path, &project, None) {
+                                    Ok(()) => Written::Project(path, project),
+                                    Err(e) => Written::ProjectFailed(e.to_string()),
+                                });
+                            }
+                            Job::Copy(path, Some(copy)) => {
+                                let (project, home) = *copy;
+                                if let Err(e) = peltit_project::save(&path, &project, Some(&home)) {
+                                    news.push(Written::Failed(e.to_string()));
+                                }
+                            }
+                            Job::Copy(path, None) => {
+                                let _ = fs::remove_file(path);
+                            }
                             Job::Report(path, files) => {
                                 news.push(match write_archive(&path, &files) {
                                     Ok(()) => Written::Report(path),
@@ -114,6 +135,15 @@ impl Saver {
 
     pub fn journal(&self, line: String) {
         self.send(Job::Journal(line));
+    }
+
+    pub fn project(&self, path: PathBuf, project: Project) {
+        self.send(Job::Project(path, Box::new(project)));
+    }
+
+    /// Writes or removes the copy for a crash.
+    pub fn copy(&self, path: PathBuf, copy: Option<(Project, PathBuf)>) {
+        self.send(Job::Copy(path, copy.map(Box::new)));
     }
 
     pub fn report(&self, path: PathBuf, files: Vec<(String, String)>) {

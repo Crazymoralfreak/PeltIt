@@ -18,20 +18,26 @@ eframe = { version = "0.38.1", default-features = false, features = ["wgpu", "de
 egui-winit = { version = "0.38.1", default-features = false, features = ["clipboard"] }
 egui_commonmark = "0.27.0"
 egui_dock = { version = "0.23.0", features = ["serde"] }
+glam = "0.34.4"
 jiff = "1.1.1"
 memory-stats = "1.2.0"
 peltit-i18n = { path = "../peltit-i18n" }
 peltit-help = { path = "../peltit-help" }
+peltit-mesh = { path = "../peltit-mesh" }
+peltit-project = { path = "../peltit-project" }
 peltit-redact = { path = "../peltit-redact" }
+peltit-render = { path = "../peltit-render" }
 peltit-settings = { path = "../peltit-settings" }
 peltit-system = { path = "../peltit-system" }
 peltit-update = { path = "../peltit-update" }
 peltit-ui-kit = { path = "../peltit-ui-kit" }
+pollster = "1.0.3"
+rfd = "0.18.0"
 # Not JSON: a layout holds infinite numbers.
 ron = "0.12.3"
 serde = { version = "1.0.230", features = ["derive"] }
 zip = { version = "9.10.1", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
-egui_kittest = { version = "0.38.1", features = ["wgpu"] }
+egui_kittest = { version = "0.38.1", features = ["wgpu", "eframe"] }
 tempfile = "3.27.0"

@@ -9,12 +9,13 @@ use peltit_i18n::Language;
 use peltit_ui_kit::Icon;
 use peltit_ui_kit::controls::{self, Button, Kind};
 
+use crate::tour::Course;
 use crate::{Page, PeltItApp, pages};
 
 /// The article for `page`, for F1.
 pub fn article_for(page: Page) -> &'static str {
     match page {
-        Page::Asset => "panels",
+        Page::Asset => "models",
         Page::Journal => "problems",
         Page::Settings => "settings",
         Page::About => "updates",
@@ -24,12 +25,18 @@ pub fn article_for(page: Page) -> &'static str {
 
 impl PeltItApp {
     pub(crate) fn help_page(&mut self, ui: &mut Ui) {
-        let mut tour = false;
+        let mut tour = None;
         pages::header_with(ui, &self.tr.tr("page-help"), |ui| {
             let button = Button::new(self.tr.tr("tour-start"))
                 .icon(Icon::PLAY)
                 .kind(Kind::Primary);
-            tour = ui.add(button).clicked();
+            if ui.add(button).clicked() {
+                tour = Some(Course::Window);
+            }
+            let button = Button::new(self.tr.tr("tour-start-import")).icon(Icon::PLAY);
+            if ui.add(button).clicked() {
+                tour = Some(Course::Import);
+            }
         });
         let lang = match self.tr.language() {
             Language::Russian => Lang::Ru,
@@ -65,8 +72,8 @@ impl PeltItApp {
             ui.visuals_mut().widgets.active.fg_stroke.color = p.accent;
             CommonMarkViewer::new().show(ui, &mut self.help_cache, text);
         });
-        if tour {
-            self.start_tour();
+        if let Some(course) = tour {
+            self.start_tour(course);
         }
     }
 }
