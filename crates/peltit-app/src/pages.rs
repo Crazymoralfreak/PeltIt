@@ -106,7 +106,8 @@ impl PeltItApp {
         let russian = self.tr.language() == Language::Russian;
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(14.0, 12.0);
-            let dark = ui.ctx().theme() == egui::Theme::Dark;
+            // The theme of the system, not the one picked here.
+            let dark = ui.input(|i| i.raw.system_theme) != Some(egui::Theme::Light);
             let system = if dark { "dark" } else { "light" };
             let shown = builtin_themes().iter().find(|t| t.id == system);
             let cards = shown
