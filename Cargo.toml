@@ -25,6 +25,17 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 debug = false
 
+# These do the counting in the tests: unoptimized they take minutes on the
+# few cores of CI. Overflow checks and debug assertions stay on.
+[profile.dev.package.peltit-bake]
+opt-level = 2
+[profile.dev.package.obvhs]
+opt-level = 2
+[profile.dev.package.glam]
+opt-level = 2
+[profile.dev.package.meshopt]
+opt-level = 2
+
 [profile.release]
 # One broken file must not take the program down: jobs catch panics.
 panic = "unwind"

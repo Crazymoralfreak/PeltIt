@@ -187,7 +187,10 @@ impl PeltItApp {
         let (Some(high), Some(folder)) = (high, asset.bake.batch.folder.clone()) else {
             return;
         };
-        let mut settings = project.bake().cloned().unwrap_or_default();
+        // Never with other settings than the user sees.
+        let Some(mut settings) = project.bake().cloned() else {
+            return;
+        };
         settings.paint = Paint::default();
         // The old textures belong to the Low-Poly of the project.
         settings.transfers.retain(|t| t.from == From::High);
@@ -266,11 +269,12 @@ impl PeltItApp {
             return;
         }
         let has_high = self.asset.model(Slot::High).is_some();
+        let set = self.asset.history.now().bake().is_some();
         let (tr, asset) = (&self.tr, &mut self.asset);
         let (batch, ask) = (&mut asset.bake.batch, &mut asset.ask);
         let busy = batch.busy();
         let mut start = false;
-        let ready = has_high && batch.folder.is_some() && !batch.items.is_empty();
+        let ready = has_high && set && batch.folder.is_some() && !batch.items.is_empty();
         let mut stop = false;
         let answer = controls::dialog(
             ctx,

@@ -679,6 +679,7 @@ fn small_maps(w: &mut Harness<'_, PeltItApp>) {
         .asset
         .history
         .change(|p| p.set_bake(Some(how)));
+    assert!(w.state().asset.history.now().bake().is_some());
 }
 
 /// Two actions make the maps: the files, and one button.
@@ -750,8 +751,11 @@ fn a_dropped_pair_is_baked_by_one_button() {
     until(&mut w, |a| a.asset.history.is_saved());
     let how = w.state().asset.history.now().bake().cloned();
     files.push(project);
+    let old = w.state().asset.model(Slot::Low).unwrap().number;
     w.state_mut().open_files(&ctx, files.split_off(2));
-    w.step();
+    until(&mut w, |a| {
+        a.asset.model(Slot::Low).is_some_and(|m| m.number != old)
+    });
     wait(&mut w);
     assert_eq!(w.state().asset.history.now().bake().cloned(), how);
     assert!(w.state().asset.bake.done.is_none());
@@ -834,8 +838,10 @@ fn a_low_poly_and_its_levels_come_from_the_high_poly() {
 fn a_batch_goes_on_after_a_bad_file() {
     let dir = tempfile::tempdir().unwrap();
     let mut w = window_in(dir.path());
-    let high = model_file(dir.path(), "model.glb", "crate_high.glb");
-    open(&mut w, vec![high]);
+    // The settings belong to the Low-Poly of the project.
+    let pair = ["crate_high.glb", "crate_low.glb"];
+    let pair = pair.map(|name| model_file(dir.path(), "model.glb", name));
+    open(&mut w, pair.to_vec());
     small_maps(&mut w);
     let bad = dir.path().join("bad.obj");
     std::fs::write(&bad, "f 1 2 3").unwrap();
@@ -874,6 +880,8 @@ fn a_batch_goes_on_after_a_bad_file() {
         ),
         "{states:?}"
     );
+    let image = peltit_texture::Image::read(&out.join("one_Normal.png")).unwrap();
+    assert_eq!(image.width, 256);
     assert!(out.join("one_Normal.png").is_file() && out.join("two_Normal.png").is_file());
 }
 
