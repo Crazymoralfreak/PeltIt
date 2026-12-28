@@ -4,10 +4,11 @@
 struct View {
     clip: mat4x4f,
     unclip: mat4x4f,
+    // w: the width of the picture in pixels.
     eye: vec4f,
     // xyz: towards the eye from the target; w: shading, see `Shading`.
     back: vec4f,
-    // xyz: right on the screen.
+    // xyz: right on the screen; w: the height of the picture in pixels.
     right: vec4f,
     // x: spacing of the finest grid lines; y: how far they have faded;
     // z, w: where the grid starts and ends to fade out.
@@ -23,6 +24,8 @@ struct View {
     faces: vec4f,
     wires: vec4f,
     marked: vec4f,
+    seam: vec4f,
+    pointed: vec4f,
 }
 @group(0) @binding(0) var<uniform> view: View;
 
@@ -167,4 +170,44 @@ fn fs_marked(in: Point, @builtin(front_facing) front: bool) -> @location(0) vec4
 @fragment
 fn fs_marked_behind() -> @location(0) vec4f {
     return vec4f(view.marked.rgb, 0.22);
+}
+
+struct Stroke {
+    @builtin(position) position: vec4f,
+    @location(0) @interpolate(flat) pointed: f32,
+}
+
+// A line as wide on the screen wherever it is: two triangles for each.
+@vertex
+fn vs_line(
+    @builtin(vertex_index) i: u32,
+    @location(0) from_: vec3f,
+    @location(1) to_: vec3f,
+    @location(2) pointed: f32,
+) -> Stroke {
+    var a = view.clip * vec4f(from_ - view.eye.xyz, 1.0);
+    var b = view.clip * vec4f(to_ - view.eye.xyz, 1.0);
+    // An end behind the eye has no place on the screen.
+    let near = 1e-4;
+    if a.w < near && b.w > near {
+        a = mix(a, b, (near - a.w) / (b.w - a.w));
+    } else if b.w < near && a.w > near {
+        b = mix(b, a, (near - b.w) / (a.w - b.w));
+    }
+    let size = vec2f(view.eye.w, view.right.w);
+    let way = (b.xy / b.w - a.xy / a.w) * size;
+    let along = way / max(length(way), 1e-6);
+    let across = vec2f(-along.y, along.x);
+    let width = view.target_.w * (2.0 + 1.6 * pointed);
+    let end = i == 1u || i == 2u || i == 4u;
+    let side = select(-1.0, 1.0, i == 2u || i == 4u || i == 5u);
+    var p = select(a, b, end);
+    let out = across * side + along * select(-0.5, 0.5, end);
+    p = vec4f(p.xy + out * width / size * p.w, p.zw);
+    return Stroke(p, pointed);
+}
+
+@fragment
+fn fs_line(in: Stroke) -> @location(0) vec4f {
+    return vec4f(mix(view.seam.rgb, view.pointed.rgb, in.pointed), 1.0);
 }

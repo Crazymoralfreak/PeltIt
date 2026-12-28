@@ -18,7 +18,8 @@ Rules that shape the code:
 | `peltit-app` | The window: pages, panels, tours, the journal, writing files |
 | `peltit-ui-kit`, `peltit-i18n`, `peltit-help` | Colours and controls, texts, help articles |
 | `peltit-project` | The graph of an asset, the file `.peltit`, undo |
-| `peltit-mesh` | Reads FBX, OBJ, glTF and STL; checks and repairs |
+| `peltit-mesh` | Reads FBX, OBJ, glTF and STL; checks and repairs; writes GLB and OBJ |
+| `peltit-uv` | Seams, LSCM and ABF++, packing, UDIM, stretch |
 | `peltit-xatlas` | A safe wrapper over the xatlas sources |
 | `peltit-render` | The camera and the 3D view, drawn into a texture |
 | `peltit-settings`, `peltit-secrets`, `peltit-redact`, `peltit-system`, `peltit-update` | Settings and folders, keyring, private names, the system, updates |

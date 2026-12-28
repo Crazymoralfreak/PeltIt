@@ -9,8 +9,8 @@ use peltit_project::Slot;
 use peltit_ui_kit::Icon;
 use peltit_ui_kit::controls::{self, Button, Kind};
 
-use crate::asset::{Asset, file_name, slot_key};
-use crate::tour;
+use crate::asset::{Ask, Asset, file_name, slot_key};
+use crate::{tour, uv_card};
 
 fn fault_key(fault: Fault) -> &'static str {
     match fault {
@@ -60,6 +60,10 @@ pub fn show(ui: &mut Ui, asset: &mut Asset, tr: &Localizer) {
                 } else if asset.visible().is_some() {
                     controls::card(ui, &tr.tr("check-title"), |ui| faults(ui, asset, tr));
                 }
+                let low = asset.shown == Slot::Low && asset.model(Slot::Low).is_some();
+                if low && asset.proposal.is_none() {
+                    controls::card(ui, &tr.tr("uv-title"), |ui| uv_card::show(ui, asset, tr));
+                }
                 if asset.visible().is_some_and(|m| m.source.frame.is_some())
                     && asset.proposal.is_none()
                 {
@@ -78,7 +82,7 @@ fn models(ui: &mut Ui, asset: &mut Asset, tr: &Localizer) {
             let Some(source) = source else {
                 let button = Button::new(&name).icon(Icon::PLUS).kind(Kind::Ghost);
                 if ui.add(button).on_hover_text(open).clicked() {
-                    asset.ask = Some(Some(slot));
+                    asset.ask = Some(Ask::Models(Some(slot)));
                 }
                 return;
             };
@@ -93,13 +97,16 @@ fn models(ui: &mut Ui, asset: &mut Asset, tr: &Localizer) {
                 asset.show(slot);
             }
             if controls::icon_button(ui, Icon::FOLDER, &open, false).clicked() {
-                asset.ask = Some(Some(slot));
+                asset.ask = Some(Ask::Models(Some(slot)));
             }
             let remove = tr.tr_args("model-remove", &[("slot", &name)]);
             if controls::icon_button(ui, Icon::TRASH, &remove, false).clicked() {
                 asset.remove(&ui.ctx().clone(), slot);
             }
         });
+        if slot == Slot::Low && asset.model(slot).is_some() {
+            others(ui, asset, tr);
+        }
         if let Some((_, text)) = &asset.troubles[slot as usize] {
             let tone = controls::palette(ui).danger;
             ui.add(egui::Label::new(egui::RichText::new(text).size(13.0).color(tone)).wrap());
@@ -161,6 +168,42 @@ fn models(ui: &mut Ui, asset: &mut Asset, tr: &Localizer) {
                 controls::hint(ui, &line);
             }
         });
+    }
+}
+
+/// The other files on the map of the Low-Poly.
+fn others(ui: &mut Ui, asset: &mut Asset, tr: &Localizer) {
+    let Some(source) = asset.history.now().source(Slot::Low) else {
+        return;
+    };
+    for (i, file) in source.more.iter().enumerate() {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            let (name, width) = (file_name(file), (ui.available_width() - 36.0).max(60.0));
+            ui.scope(|ui| {
+                ui.set_width(width);
+                let label = egui::Label::new(egui::RichText::new(&name).size(13.0)).truncate();
+                ui.add(label).on_hover_text(file.display().to_string());
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let remove = tr.tr_args("model-remove", &[("slot", &name)]);
+                if controls::icon_button(ui, Icon::TRASH, &remove, false).clicked() {
+                    let mut more = source.more.clone();
+                    more.remove(i);
+                    asset.share(&ui.ctx().clone(), more);
+                }
+            });
+        });
+    }
+    let add = Button::new(tr.tr("model-more"))
+        .icon(Icon::PLUS)
+        .kind(Kind::Ghost);
+    if ui
+        .add(add)
+        .on_hover_text(tr.tr("model-more-hint"))
+        .clicked()
+    {
+        asset.ask = Some(Ask::More);
     }
 }
 
@@ -289,7 +332,6 @@ fn proposal(ui: &mut Ui, asset: &mut Asset, tr: &Localizer) {
 /// Units and axes of files that do not name them.
 fn frame(ui: &mut Ui, asset: &mut Asset, tr: &Localizer) {
     let Some(model) = asset.visible() else { return };
-    let (path, slot) = (model.source.path.clone(), asset.shown);
     let Some(old) = model.source.frame else {
         return;
     };
@@ -315,11 +357,11 @@ fn frame(ui: &mut Ui, asset: &mut Asset, tr: &Localizer) {
         }
     });
     if new != old && asset.jobs.is_empty() {
-        asset.open(&ui.ctx().clone(), path, Some(slot), Some(new));
+        asset.reframe(&ui.ctx().clone(), new);
     }
 }
 
-fn choice(ui: &mut Ui, label: &str, on: bool) -> bool {
+pub fn choice(ui: &mut Ui, label: &str, on: bool) -> bool {
     let kind = if on { Kind::Primary } else { Kind::Plain };
     ui.add(Button::new(label).kind(kind)).clicked()
 }

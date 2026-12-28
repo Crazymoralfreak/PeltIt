@@ -29,3 +29,4 @@ peltit-xatlas = { path = "../crates/peltit-xatlas" }
 peltit-mesh = { path = "../crates/peltit-mesh" }
 peltit-render = { path = "../crates/peltit-render" }
 peltit-ui-kit = { path = "../crates/peltit-ui-kit" }
+peltit-uv = { path = "../crates/peltit-uv" }

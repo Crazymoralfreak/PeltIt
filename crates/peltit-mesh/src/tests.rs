@@ -368,3 +368,89 @@ fn damaged_files_do_not_crash_the_readers() {
         });
     });
 }
+
+#[test]
+fn a_written_model_reads_back_the_same() {
+    let scene = read(GLB, Format::Gltf).unwrap();
+    let bytes = write::glb(&scene).unwrap();
+    let again = read(&bytes, Format::Gltf).unwrap();
+    assert_eq!(again.materials, scene.materials);
+    assert_eq!(again.parts.len(), scene.parts.len());
+    for (a, b) in again.parts.iter().zip(&scene.parts) {
+        // Reading numbers the points anew, so corners are compared.
+        assert_eq!((&a.name, &a.uvs), (&b.name, &b.uvs));
+        assert_eq!((&a.materials, &a.colors), (&b.materials, &b.colors));
+        assert_eq!(a.points.len(), b.points.len());
+        assert_eq!(a.triangles.len(), b.triangles.len());
+        assert_eq!(a.morphs.len(), b.morphs.len());
+        for (x, y) in a
+            .triangles
+            .iter()
+            .flatten()
+            .zip(b.triangles.iter().flatten())
+        {
+            let (x, y) = (*x as usize, *y as usize);
+            assert_eq!(a.points[x], b.points[y]);
+            assert_eq!(a.skin.get(x), b.skin.get(y));
+            for (m, n) in a.morphs.iter().zip(&b.morphs) {
+                assert_eq!((&m.name, m.offsets.get(x)), (&n.name, n.offsets.get(y)));
+            }
+        }
+        let same = |(a, b): (&[Vec3; 3], &[Vec3; 3])| (0..3).all(|k| near(a[k], b[k]));
+        assert!(a.normals.iter().zip(&b.normals).all(same));
+    }
+    for (a, b) in again.joints.iter().zip(&scene.joints) {
+        assert_eq!((&a.name, a.parent), (&b.name, b.parent));
+        assert!(a.world.abs_diff_eq(b.world, 1e-5));
+        assert!(a.inverse_bind.abs_diff_eq(b.inverse_bind, 1e-5));
+    }
+    assert_eq!(write::losses(&scene, Format::Gltf), []);
+    assert!(write::losses(&scene, Format::Obj).contains(&write::Loss::Bones));
+
+    let text = write::obj(&scene);
+    let again = read(text.as_bytes(), Format::Obj).unwrap();
+    for b in &scene.parts {
+        let a = again.parts.iter().find(|p| p.name == b.name).unwrap();
+        assert_eq!(a.triangles.len(), b.triangles.len());
+        for t in 0..a.triangles.len() {
+            let (p, q) = (a.corners(t).unwrap(), b.corners(t).unwrap());
+            for k in 0..3 {
+                assert!(near(p[k], q[k]) && near(a.normals[t][k], b.normals[t][k]));
+                assert!(a.uvs[t][k].abs_diff_eq(b.uvs[t][k], 1e-5));
+            }
+        }
+    }
+}
+
+#[test]
+fn models_put_together_keep_what_is_theirs() {
+    let one = read(GLB, Format::Gltf).unwrap();
+    let mut both = one.clone();
+    both.append(one.clone());
+    let (n, first) = (one.parts.len(), one.joints.len() as u16);
+    assert_eq!(
+        (both.parts.len(), both.joints.len()),
+        (2 * n, 2 * one.joints.len())
+    );
+    let name = |s: &Scene, m: u32| s.materials[m as usize].clone();
+    for (a, b) in one.parts.iter().zip(&both.parts[n..]) {
+        for (x, y) in a.materials.iter().zip(&b.materials) {
+            assert_eq!(name(&one, *x), name(&both, *y));
+        }
+        for (x, y) in a.skin.iter().flatten().zip(b.skin.iter().flatten()) {
+            assert_eq!(x.0 + first, y.0);
+        }
+    }
+    // A saved file is whole, and nothing is left beside it.
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["два.glb", "два.obj"] {
+        write::save(&dir.path().join(name), &both).unwrap();
+        let read = load(&dir.path().join(name), None, &|| false).unwrap();
+        assert_eq!(read.triangles(), both.triangles());
+    }
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+    assert_eq!(
+        write::save(&dir.path().join("a.stl"), &both),
+        Err(Error::Format)
+    );
+}

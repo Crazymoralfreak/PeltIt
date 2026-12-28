@@ -16,6 +16,7 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use peltit_mesh::{Frame, Repair};
+use peltit_uv::Settings;
 use serde::{Deserialize, Serialize};
 
 pub use file::{Error, Loaded, load, read, save, write};
@@ -47,6 +48,9 @@ pub enum Op {
     Model {
         slot: Slot,
         path: PathBuf,
+        /// More files whose models share the map of this one.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        more: Vec<PathBuf>,
         /// For files that do not say it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         frame: Option<Frame>,
@@ -56,6 +60,11 @@ pub enum Op {
         #[serde(flatten)]
         what: Repair,
     },
+    /// Gives the model of its input a new UV.
+    Unwrap {
+        #[serde(flatten)]
+        how: Settings,
+    },
 }
 
 impl Op {
@@ -63,7 +72,7 @@ impl Op {
     fn inputs(&self) -> usize {
         match self {
             Op::Model { .. } => 0,
-            Op::Repair { .. } => 1,
+            Op::Repair { .. } | Op::Unwrap { .. } => 1,
         }
     }
 }
@@ -82,6 +91,7 @@ pub struct Node {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Source {
     pub path: PathBuf,
+    pub more: Vec<PathBuf>,
     pub frame: Option<Frame>,
     pub repair: Option<Repair>,
 }
@@ -116,15 +126,19 @@ impl Project {
     /// The standard chain of a model.
     pub fn source(&self, slot: Slot) -> Option<Source> {
         let node = self.model(slot)?;
-        let Op::Model { path, frame, .. } = &node.op else {
+        let Op::Model {
+            path, more, frame, ..
+        } = &node.op
+        else {
             return None;
         };
         let repair = self.repair_of(node.id).and_then(|n| match n.op {
             Op::Repair { what } => Some(what),
-            Op::Model { .. } => None,
+            _ => None,
         });
         Some(Source {
             path: path.clone(),
+            more: more.clone(),
             frame: *frame,
             repair,
         })
@@ -136,21 +150,80 @@ impl Project {
         let old = self.model(slot).map(|n| n.id);
         let old_repair = old.and_then(|id| self.repair_of(id)).map(|n| n.id);
         let Some(source) = source else {
+            let gone = [old, old_repair];
+            let gone = |id: u32| gone.contains(&Some(id));
+            // What takes from the model goes with it.
             self.nodes
-                .retain(|n| Some(n.id) != old && Some(n.id) != old_repair);
+                .retain(|n| !gone(n.id) && !n.inputs.iter().any(|i| gone(*i)));
             return;
         };
         let op = Op::Model {
             slot,
             path: source.path,
+            more: source.more,
             frame: source.frame,
         };
         let id = self.put(old, op, Vec::new());
-        match source.repair {
-            Some(what) => {
-                self.put(old_repair, Op::Repair { what }, vec![id]);
+        let uv = [old_repair, old]
+            .into_iter()
+            .flatten()
+            .find_map(|i| self.uv_of(i).map(|n| n.id));
+        let end = match source.repair {
+            Some(what) => self.put(old_repair, Op::Repair { what }, vec![id]),
+            None => {
+                self.nodes.retain(|n| Some(n.id) != old_repair);
+                id
             }
-            None => self.nodes.retain(|n| Some(n.id) != old_repair),
+        };
+        if let Some(node) = self.nodes.iter_mut().find(|n| Some(n.id) == uv) {
+            node.inputs = vec![end];
+        }
+        self.sort();
+    }
+
+    /// The unwrap that directly follows node `id`.
+    fn uv_of(&self, id: u32) -> Option<&Node> {
+        self.nodes
+            .iter()
+            .find(|n| matches!(n.op, Op::Unwrap { .. }) && n.inputs == [id])
+    }
+
+    /// The last node of a model before its UV.
+    fn end(&self, slot: Slot) -> Option<u32> {
+        let id = self.model(slot)?.id;
+        Some(self.repair_of(id).map_or(id, |n| n.id))
+    }
+
+    /// How the Low-Poly is unwrapped; None leaves it as it is.
+    pub fn uv(&self) -> Option<&Settings> {
+        match &self.uv_of(self.end(Slot::Low)?)?.op {
+            Op::Unwrap { how } => Some(how),
+            _ => None,
+        }
+    }
+
+    pub fn set_uv(&mut self, how: Option<Settings>) {
+        let Some(end) = self.end(Slot::Low) else {
+            return;
+        };
+        let old = self.uv_of(end).map(|n| n.id);
+        match how {
+            Some(how) => {
+                self.put(old, Op::Unwrap { how }, vec![end]);
+            }
+            None => self.nodes.retain(|n| Some(n.id) != old),
+        }
+    }
+
+    /// Puts every node behind those it takes from.
+    fn sort(&mut self) {
+        let mut left = std::mem::take(&mut self.nodes);
+        while !left.is_empty() {
+            let ready = left
+                .iter()
+                .position(|n| !left.iter().any(|o| n.inputs.contains(&o.id)));
+            // A circle cannot come from the changes made here.
+            self.nodes.push(left.remove(ready.unwrap_or(0)));
         }
     }
 
@@ -179,6 +252,11 @@ impl Project {
             }
             if !seen.insert(node.id) {
                 return Err(format!("node {} is there twice", node.id));
+            }
+            if let Op::Unwrap { how } = &node.op
+                && !how.is_sound()
+            {
+                return Err(format!("node {} has senseless numbers", node.id));
             }
             if let Op::Model { slot, frame, .. } = &node.op {
                 if !slots.insert(*slot) {

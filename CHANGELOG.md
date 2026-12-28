@@ -19,4 +19,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), ver
 - Units and the up axis can be chosen for OBJ and STL.
 - Projects `.peltit` with undo, recent files and a copy that brings unsaved changes back after a crash.
 - A guided tour of the import on a practice model; the project of the user is not touched.
+- UV unwrapping: automatic seams, LSCM and ABF++, packing with padding and one density, UDIM, an atlas of several files.
+- Seams are edited by clicks in the 3D view: one edge, a way, or a whole line.
+- A 2D editor of islands: move, turn, resize, straighten, mirror, align, a stretch map; overlaps are red.
+- Export of the Low-Poly with its new UV as GLB and OBJ.
+- A guided tour and a help article on seams and UV.
 - Installers, portable archives, SBOM and `latest.json` are built by the release workflow.

@@ -11,6 +11,7 @@ mod gltf_file;
 mod repair;
 mod stl;
 mod ufbx_file;
+pub mod write;
 
 use std::path::{Path, PathBuf};
 
@@ -226,6 +227,33 @@ impl Format {
 impl Scene {
     pub fn triangles(&self) -> usize {
         self.parts.iter().map(|p| p.triangles.len()).sum()
+    }
+
+    /// Adds all of `other`, for several models on one map.
+    pub fn append(&mut self, mut other: Scene) {
+        let (materials, joints) = (self.materials.len() as u32, self.joints.len() as u16);
+        // Beyond this a bone could not be named; then the skin goes.
+        let fits = self.joints.len() + other.joints.len() <= usize::from(u16::MAX);
+        for part in &mut other.parts {
+            part.materials.iter_mut().for_each(|m| *m += materials);
+            if fits {
+                part.skin.iter_mut().flatten().for_each(|b| b.0 += joints);
+            } else {
+                part.skin.clear();
+            }
+        }
+        if fits {
+            for joint in &mut other.joints {
+                joint.parent = joint.parent.map(|p| p + joints);
+            }
+            self.joints.append(&mut other.joints);
+        } else {
+            self.notes.push(Note::SkinDropped);
+        }
+        self.parts.append(&mut other.parts);
+        self.materials.append(&mut other.materials);
+        self.notes.append(&mut other.notes);
+        self.notes.dedup();
     }
 
     /// Brings a scene of OBJ or STL to metres and Y up.

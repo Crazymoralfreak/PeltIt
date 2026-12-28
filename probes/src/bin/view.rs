@@ -80,6 +80,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             look: Look {
                 palette,
                 marked: egui::Color32::RED,
+                seam: egui::Color32::RED,
+                pointed: egui::Color32::RED,
                 shading: Shading::Plain,
                 wires: false,
                 grid: true,

@@ -14,6 +14,7 @@ use peltit_project::{History, Slot, Source};
 use peltit_render::Surface;
 
 use crate::journal::{Event, Level};
+use crate::unwrap::{Unwrapped, Uv};
 use crate::view3d::View3d;
 use crate::{Page, PeltItApp};
 
@@ -66,9 +67,13 @@ pub struct Model {
     pub number: u64,
 }
 
+fn next_number() -> u64 {
+    static NUMBER: AtomicU64 = AtomicU64::new(1);
+    NUMBER.fetch_add(1, Ordering::Relaxed)
+}
+
 impl Model {
     pub fn new(source: Source, scene: Scene) -> Self {
-        static NUMBER: AtomicU64 = AtomicU64::new(1);
         let (surface, findings) = std::thread::scope(|s| {
             let findings = s.spawn(|| scene.parts.iter().map(peltit_mesh::check).collect());
             let surface = Surface::new(&scene);
@@ -79,7 +84,22 @@ impl Model {
             scene: Arc::new(scene),
             surface: Arc::new(surface),
             findings: Arc::new(findings),
-            number: NUMBER.fetch_add(1, Ordering::Relaxed),
+            number: next_number(),
+        }
+    }
+
+    /// The same model with a UV of its own in `scene`.
+    pub fn with_uv(&self, scene: Scene) -> Self {
+        let mut findings = Vec::clone(&self.findings);
+        for list in &mut findings {
+            list.retain(|f| f.fault != peltit_mesh::Fault::NoUv);
+        }
+        Self {
+            source: self.source.clone(),
+            surface: Arc::new(Surface::new(&scene)),
+            scene: Arc::new(scene),
+            findings: Arc::new(findings),
+            number: next_number(),
         }
     }
 
@@ -128,8 +148,12 @@ impl Job {
 }
 
 pub enum News {
-    /// The files picked in the dialog, and for which place.
-    Picked(Vec<PathBuf>, Option<Slot>),
+    /// The files picked in the dialog, and what for.
+    Picked(Vec<PathBuf>, Ask),
+    Unwrapped(u64, Box<Result<Unwrapped, peltit_uv::Error>>),
+    /// Where to write the Low-Poly; None when the dialog was closed.
+    MeshAs(Option<PathBuf>),
+    MeshWritten(PathBuf, Result<(), Error>),
     Read {
         job: u64,
         slot: Option<Slot>,
@@ -151,6 +175,17 @@ pub enum News {
     SaveAs(Option<PathBuf>),
 }
 
+/// A dialog of the system to open at the end of the frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ask {
+    /// Models for a place, or for any.
+    Models(Option<Slot>),
+    /// More models for the map of the Low-Poly.
+    More,
+    /// The file to write the Low-Poly to.
+    Export,
+}
+
 pub struct Asset {
     pub history: History,
     /// Where the project is on the disk.
@@ -165,8 +200,8 @@ pub struct Asset {
     next_job: u64,
     pub proposal: Option<Proposal>,
     pub view: View3d,
-    /// The dialog to open at the end of the frame, for a place or for any.
-    pub ask: Option<Option<Slot>>,
+    pub uv: Uv,
+    pub ask: Option<Ask>,
     pub news: (Sender<News>, Receiver<News>),
 }
 
@@ -183,6 +218,7 @@ impl Default for Asset {
             next_job: 0,
             proposal: None,
             view: View3d::default(),
+            uv: Uv::default(),
             ask: None,
             news: channel(),
         }
@@ -209,11 +245,15 @@ impl Asset {
         self.models[slot as usize].as_ref()
     }
 
-    /// What the view shows: the repaired model while it waits for a yes.
+    /// What the view shows: the repaired model while it waits for a yes, the
+    /// Low-Poly with its new UV once there is one.
     pub fn visible(&self) -> Option<&Model> {
         match &self.proposal {
             Some(p) if p.slot == self.shown => Some(&p.model),
-            _ => self.model(self.shown),
+            _ => match &self.uv.done {
+                Some(done) if self.shown == Slot::Low => Some(&done.model),
+                _ => self.model(self.shown),
+            },
         }
     }
 
@@ -247,6 +287,7 @@ impl Asset {
         self.models = [None, None, None];
         self.shown = Slot::Low;
         self.view.fit = true;
+        self.uv.view.fit = true;
         self.sync(ctx);
     }
 
@@ -422,9 +463,29 @@ impl Asset {
         let source = Source {
             frame: frame.or_else(|| Format::of(&path).and_then(Format::guess)),
             path,
+            more: Vec::new(),
             repair: None,
         };
         self.read(ctx, source, slot, false);
+    }
+
+    /// Reads the Low-Poly again with other files on its map.
+    pub fn share(&mut self, ctx: &egui::Context, more: Vec<PathBuf>) {
+        if let Some(source) = self.history.now().source(Slot::Low) {
+            self.read(ctx, Source { more, ..source }, Some(Slot::Low), false);
+        }
+    }
+
+    /// Reads the shown model again in another unit or with another axis up.
+    pub fn reframe(&mut self, ctx: &egui::Context, frame: Frame) {
+        if let Some(source) = self.history.now().source(self.shown) {
+            let source = Source {
+                frame: Some(frame),
+                repair: None,
+                ..source
+            };
+            self.read(ctx, source, Some(self.shown), false);
+        }
     }
 
     /// Reads a model aside. `fill`: the project has it already.
@@ -435,14 +496,21 @@ impl Asset {
             let result = guarded(|| {
                 // A project of someone else must not reach for the network,
                 // which would tell the name of the user.
-                if fill && is_network(&source.path) {
+                let mut files = std::iter::once(&source.path).chain(&source.more);
+                if let Some(file) = files.find(|f| fill && is_network(f)) {
                     return Err(Error::Io {
-                        file: source.path.clone(),
+                        file: file.clone(),
                         reason: "network".to_owned(),
                     });
                 }
                 let stop = || cancelled.load(Ordering::Relaxed);
                 let mut scene = peltit_mesh::load(&source.path, source.frame, &stop)?;
+                for file in &source.more {
+                    // Only some formats leave the unit open.
+                    let guess = Format::of(file).and_then(Format::guess);
+                    let frame = guess.map(|g| source.frame.unwrap_or(g));
+                    scene.append(peltit_mesh::load(file, frame, &stop)?);
+                }
                 if let Some(what) = source.repair {
                     mend(&mut scene, what, &stop)?;
                 }
@@ -564,7 +632,18 @@ impl PeltItApp {
         }
         while let Ok(news) = self.asset.news.1.try_recv() {
             match news {
-                News::Picked(files, slot) => self.open_models(ctx, files, slot),
+                News::Picked(files, Ask::More) => {
+                    if let Some(source) = self.asset.history.now().source(Slot::Low) {
+                        let mut more = source.more;
+                        more.extend(files);
+                        self.asset.share(ctx, more);
+                    }
+                }
+                News::Picked(files, Ask::Models(slot)) => self.open_models(ctx, files, slot),
+                News::Picked(_, Ask::Export) => {}
+                News::Unwrapped(job, result) => self.asset.uv_news(job, *result),
+                News::MeshAs(file) => self.write_mesh(ctx, file),
+                News::MeshWritten(file, result) => self.mesh_written(&file, result),
                 News::ProjectPicked(file) => self.read_project(ctx, file),
                 News::ProjectRead(file, result) => self.project_read(ctx, file, *result),
                 News::SaveAs(file) => self.save_as(file),
@@ -588,6 +667,7 @@ impl PeltItApp {
                 }
             }
         }
+        self.asset.tend_uv(ctx);
     }
 
     fn model_read(
@@ -671,6 +751,82 @@ impl PeltItApp {
         }
     }
 
+    fn mesh_dialog(&self, ctx: &egui::Context, frame: &eframe::Frame) {
+        let name = self.asset.history.now().source(Slot::Low);
+        let name = name.and_then(|s| Some(s.path.file_stem()?.to_string_lossy().into_owned()));
+        let mut dialog = rfd::AsyncFileDialog::new()
+            .set_title(self.tr.tr("mesh-export"))
+            .set_file_name(format!("{}_uv.glb", name.unwrap_or_default()))
+            .set_parent(frame);
+        for kind in peltit_mesh::write::WRITTEN {
+            dialog = dialog.add_filter(kind.to_uppercase(), &[kind]);
+        }
+        let (send, wake) = (self.asset.news.0.clone(), ctx.clone());
+        let file = dialog.save_file();
+        std::thread::spawn(move || {
+            let file = pollster::block_on(file).map(|f| f.path().to_owned());
+            let _ = send.send(News::MeshAs(file));
+            wake.request_repaint();
+        });
+    }
+
+    /// Writes the Low-Poly with its UV; the triangles stay as they are.
+    pub(crate) fn write_mesh(&mut self, ctx: &egui::Context, file: Option<PathBuf>) {
+        let (Some(mut file), Some(done)) = (file, self.asset.unwrapped()) else {
+            return;
+        };
+        if !peltit_mesh::write::WRITTEN
+            .iter()
+            .any(|w| file.extension().is_some_and(|e| e.eq_ignore_ascii_case(w)))
+        {
+            let mut name = file.into_os_string();
+            name.push(".glb");
+            file = name.into();
+        }
+        // The project reads this file: with the UV baked in, the same work
+        // would be done twice, and an undo could not bring the old one back.
+        let sources = Slot::ALL.map(|s| self.asset.history.now().source(s));
+        let mut read = sources.iter().flatten().flat_map(|s| {
+            let files = std::iter::once(&s.path).chain(&s.more);
+            files.map(|f| f.canonicalize().unwrap_or_else(|_| f.clone()))
+        });
+        let real = file.canonicalize().unwrap_or_else(|_| file.clone());
+        if read.any(|f| f == real) {
+            let text = self
+                .tr
+                .tr_args("mesh-export-own", &[("file", &file_name(&file))]);
+            self.say(Level::Error, text);
+            return;
+        }
+        let scene = Arc::clone(&done.model.scene);
+        let (send, wake) = (self.asset.news.0.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let work = || peltit_mesh::write::save(&file, &scene);
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
+                .unwrap_or_else(|_| Err(Error::Damaged("internal error".to_owned())));
+            let _ = send.send(News::MeshWritten(file, result));
+            wake.request_repaint();
+        });
+    }
+
+    fn mesh_written(&mut self, file: &Path, result: Result<(), Error>) {
+        let file = file_name(file);
+        match result {
+            Ok(()) => {
+                let text = self.tr.tr_args("mesh-exported", &[("file", &file)]);
+                self.note(Event::ModelWritten { file });
+                self.say(Level::Info, text);
+            }
+            Err(e) => {
+                let reason = self.reason(&e);
+                let args = [("file", file.as_str()), ("reason", &reason)];
+                let text = self.tr.tr_args("mesh-export-failed", &args);
+                self.note(Event::WriteFailed { reason });
+                self.say(Level::Error, text);
+            }
+        }
+    }
+
     fn reason(&self, e: &Error) -> String {
         let tr = &self.tr;
         match e {
@@ -687,9 +843,13 @@ impl PeltItApp {
     /// Opens the file dialog of the system when a button asked for it. The
     /// dialog is made here, as macOS wants, and waited for aside.
     pub(crate) fn file_dialog(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
-        let Some(slot) = self.asset.ask.take() else {
+        let Some(ask) = self.asset.ask.take() else {
             return;
         };
+        if ask == Ask::Export {
+            self.mesh_dialog(ctx, frame);
+            return;
+        }
         let dialog = rfd::AsyncFileDialog::new()
             .set_title(self.tr.tr("model-open"))
             .add_filter(self.tr.tr("model-files"), &peltit_mesh::EXTENSIONS)
@@ -699,7 +859,7 @@ impl PeltItApp {
         std::thread::spawn(move || {
             if let Some(files) = pollster::block_on(files) {
                 let files = files.iter().map(|f| f.path().to_owned()).collect();
-                let _ = send.send(News::Picked(files, slot));
+                let _ = send.send(News::Picked(files, ask));
                 wake.request_repaint();
             }
         });

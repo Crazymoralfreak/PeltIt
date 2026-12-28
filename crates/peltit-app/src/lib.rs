@@ -18,7 +18,10 @@ mod sample;
 mod saver;
 mod toast;
 mod tour;
+mod unwrap;
 mod updates;
+mod uv_card;
+mod uv_view;
 mod view3d;
 
 pub use measure::Measure;

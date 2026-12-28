@@ -9,4 +9,4 @@ mod viewport;
 
 pub use camera::{Camera, StandardView};
 pub use surface::{Hit, Surface, pick};
-pub use viewport::{Look, Shading, View, Viewport};
+pub use viewport::{Line, Look, Shading, View, Viewport};

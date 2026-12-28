@@ -10,12 +10,26 @@ use crate::*;
 fn source(path: &Path) -> Source {
     Source {
         path: path.to_owned(),
+        more: vec![path.with_file_name("more.obj")],
         frame: Some(Frame {
             unit: 0.01,
             z_up: true,
         }),
         repair: Some(Repair::default()),
     }
+}
+
+fn settings() -> peltit_uv::Settings {
+    let mut how = peltit_uv::Settings {
+        cut: peltit_uv::Cut::Seams {
+            edges: vec![vec![[0, 1], [1, 2]]],
+        },
+        density: Some(1024.5),
+        shape: u64::MAX - 1,
+        ..Default::default()
+    };
+    how.edit((0, 7)).turn = 0.5;
+    how
 }
 
 fn example(folder: &Path) -> Project {
@@ -32,6 +46,7 @@ fn example(folder: &Path) -> Project {
             ..source(&folder.join("low.glb"))
         }),
     );
+    project.set_uv(Some(settings()));
     project
 }
 
@@ -57,6 +72,7 @@ fn a_moved_folder_still_has_its_models() {
     let moved = load(&new.join("p.peltit")).unwrap().project;
     assert_eq!(moved.source(Slot::Low).unwrap().path, new.join("low.glb"));
     assert_eq!(moved.source(Slot::High), example(&new).source(Slot::High));
+    assert_eq!(moved.uv(), example(&new).uv());
     assert_eq!(moved.source(Slot::Cage).unwrap().path, far);
     // Nothing but the project is left behind.
     assert_eq!(std::fs::read_dir(&new).unwrap().count(), 1);
@@ -88,16 +104,28 @@ fn a_failed_save_leaves_the_old_file() {
 fn places_keep_their_nodes() {
     let mut project = example(Path::new("a"));
     let ids: Vec<u32> = project.nodes().iter().map(|n| n.id).collect();
-    assert_eq!(ids, [1, 2, 3]);
+    assert_eq!(ids, [1, 2, 3, 4]);
     let changed = Source {
         repair: None,
         ..source(Path::new("b.obj"))
     };
     project.set_source(Slot::High, Some(changed.clone()));
     assert_eq!(project.source(Slot::High), Some(changed));
-    assert_eq!(project.nodes().len(), 2);
+    assert_eq!(project.nodes().len(), 3);
     project.set_source(Slot::High, Some(source(Path::new("c.obj"))));
     assert!(project.check().is_ok());
+    // The unwrap goes on taking from the end of the Low-Poly.
+    let repaired = source(Path::new("low.glb"));
+    project.set_source(Slot::Low, Some(repaired.clone()));
+    assert!(project.check().is_ok());
+    assert_eq!(project.uv(), Some(&settings()));
+    let plain = Source {
+        repair: None,
+        ..repaired
+    };
+    project.set_source(Slot::Low, Some(plain));
+    assert!(project.check().is_ok());
+    assert_eq!(project.uv(), Some(&settings()));
     project.set_source(Slot::High, None);
     project.set_source(Slot::Low, None);
     assert!(project.is_empty());
@@ -134,6 +162,7 @@ fn senseless_graphs_are_refused() {
         r#"{"format":1,"nodes":[{"id":1,"op":"repair","join":true,"clean":true,"turn":true,"normals":true,"inputs":[1]}]}"#,
         r#"{"format":1,"nodes":[{"id":1,"op":"model","slot":"low","path":"a","inputs":[2]}]}"#,
         r#"{"format":1,"nodes":[{"id":1,"op":"model","slot":"low","path":"a"},{"id":2,"op":"model","slot":"low","path":"a"}]}"#,
+        r#"{"format":1,"nodes":[{"id":1,"op":"model","slot":"low","path":"a"},{"id":2,"op":"unwrap","size":0,"inputs":[1]}]}"#,
         r#"{"format":1,"nodes":[{"id":1,"op":"model","slot":"low","path":"a","frame":{"unit":-1.0,"z_up":true}}]}"#,
     ] {
         assert!(

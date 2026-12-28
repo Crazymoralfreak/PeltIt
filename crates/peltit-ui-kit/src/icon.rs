@@ -84,6 +84,9 @@ icons! {
     DOWNLOAD false "M12 3v12M7 11l5 5 5-5M5 21h14";
     DOTS false "M6 12h.1M12 12h.1M18 12h.1";
     PANEL false "M4 5h16v14H4zM14 5v14";
+    STRAIGHT false "M4 7h16v10H4zM9.3 7v10M14.7 7v10";
+    TURN false "M18.500 9a7 7 0 1 0 .5 3M19 4v5h-5";
+    ALIGN false "M4 3v18M8 6h12v4H8zM8 14h7v4H8z";
     MOVE false "M12 4v16M4 12h16M9 7l3-3 3 3M9 17l3 3 3-3M7 9l-3 3 3 3M17 9l3 3-3 3";
 }
 

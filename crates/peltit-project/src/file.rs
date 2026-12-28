@@ -44,8 +44,10 @@ pub struct Loaded {
 /// Rewrites the paths of the models.
 fn repath(project: &mut Project, change: impl Fn(&Path) -> PathBuf) {
     for node in &mut project.nodes {
-        if let Op::Model { path, .. } = &mut node.op {
-            *path = change(path);
+        if let Op::Model { path, more, .. } = &mut node.op {
+            for p in std::iter::once(path).chain(more) {
+                *p = change(p);
+            }
         }
     }
 }

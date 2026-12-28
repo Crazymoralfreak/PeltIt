@@ -18,6 +18,7 @@ const HINT_WIDTH: f32 = 300.0;
 pub enum Course {
     Window,
     Import,
+    Uv,
 }
 
 impl Course {
@@ -26,6 +27,7 @@ impl Course {
         match self {
             Course::Window => "window",
             Course::Import => "import",
+            Course::Uv => "uv",
         }
     }
 
@@ -33,6 +35,7 @@ impl Course {
         match self {
             Course::Window => &WINDOW,
             Course::Import => &IMPORT,
+            Course::Uv => &UV,
         }
     }
 }
@@ -50,6 +53,11 @@ pub enum Target {
     Faults,
     Repair,
     Apply,
+    Unwrap,
+    Seams,
+    Stretch,
+    UvMap,
+    Turn,
 }
 
 /// What finishes a step.
@@ -64,6 +72,11 @@ enum Done {
     Proposed,
     Repaired,
     Undone,
+    Unwrapped,
+    SeamsShown,
+    StretchShown,
+    IslandPicked,
+    IslandMoved,
 }
 
 /// One step of a tour.
@@ -119,6 +132,15 @@ const IMPORT: [Step; 5] = [
     on_asset(Target::Undo, Done::Undone),
 ];
 
+/// The same: a ball without a UV.
+const UV: [Step; 5] = [
+    on_asset(Target::Unwrap, Done::Unwrapped),
+    on_asset(Target::Seams, Done::SeamsShown),
+    on_asset(Target::Stretch, Done::StretchShown),
+    on_asset(Target::UvMap, Done::IslandPicked),
+    on_asset(Target::Turn, Done::IslandMoved),
+];
+
 /// What the user had open while a tour shows a model of its own.
 pub struct Stash {
     pub asset: Asset,
@@ -138,6 +160,11 @@ impl Step {
             Target::Faults => ("tour-faults", "tour-faults-text"),
             Target::Repair => ("tour-repair", "tour-repair-text"),
             Target::Apply => ("tour-apply", "tour-apply-text"),
+            Target::Unwrap => ("tour-unwrap", "tour-unwrap-text"),
+            Target::Seams => ("tour-seams", "tour-seams-text"),
+            Target::Stretch => ("tour-stretch", "tour-stretch-text"),
+            Target::UvMap => ("tour-map", "tour-map-text"),
+            Target::Turn => ("tour-turn", "tour-turn-text"),
         }
     }
 }
@@ -155,8 +182,14 @@ pub fn mark(response: &egui::Response, target: Target) {
         d.insert_temp(slot(target), place);
         d.get_temp(wanted()) == Some((target, place.1))
     });
-    if wanted {
-        // It may lie outside of what a small window shows of its panel.
+    // What is seen already asks for nothing: a panel that does not scroll
+    // would pass the wish on to another one, which can never fulfil it.
+    let hidden = !response
+        .interact_rect
+        .expand(1.0)
+        .contains_rect(response.rect);
+    if wanted && hidden {
+        // It lies outside of what a small window shows of its panel.
         response.scroll_to_me(None);
     }
 }
@@ -227,14 +260,21 @@ impl PeltItApp {
             return;
         };
         progress.step = step;
-        if course == Course::Import && jump {
-            let asset = sample::asset(self.asset.view.render.clone(), step);
+        if course != Course::Window && jump {
+            let render = self.asset.view.render.clone();
+            let asset = match course {
+                Course::Uv => sample::unwrapped(render, step),
+                _ => sample::asset(render, step),
+            };
             let asset = std::mem::replace(&mut self.asset, asset);
             if self.stash.is_none() {
                 self.stash = Some(Stash {
                     asset,
                     layouts: std::mem::take(&mut self.layouts),
                 });
+                if course == Course::Uv {
+                    self.layouts.choose(crate::layout::Preset::Uv.id());
+                }
             }
         }
         if let Some(page) = next.page {
@@ -314,6 +354,14 @@ impl PeltItApp {
                 source.is_some_and(|s| s.repair.is_some())
             }),
             Done::Undone => asset.history.can_redo(),
+            Done::Unwrapped => asset.unwrapped().is_some(),
+            Done::SeamsShown => asset.uv.cutting,
+            Done::StretchShown => asset.uv.view.heat,
+            Done::IslandPicked => !asset.uv.view.picked.is_empty(),
+            Done::IslandMoved => {
+                let how = asset.history.now().uv();
+                how.is_some_and(|s| !s.edits.is_empty())
+            }
         };
         if done {
             self.enter_step(course, at + 1, false);

@@ -4,20 +4,23 @@
 
 use eframe::egui::{self, Rect, Sense, Ui, vec2};
 use eframe::egui_wgpu::{RenderState, wgpu};
-use glam::DVec2;
+use glam::{DVec2, Vec3};
 use peltit_i18n::Localizer;
 use peltit_mesh::Fault;
-use peltit_render::{Camera, Look, Shading, StandardView, Surface, View, Viewport, pick};
+use peltit_render::{Camera, Line, Look, Shading, StandardView, Surface, View, Viewport, pick};
 use peltit_ui_kit::controls::{self, Button};
 use peltit_ui_kit::{Icon, Palette};
 
 use crate::asset::Asset;
+use crate::unwrap::{Place, Unwrapped, Uv};
 
 struct Gpu {
     viewport: Viewport,
     /// The number of the model on the card.
     model: Option<u64>,
     marked: Option<(u64, Fault)>,
+    /// The seams and the edge under the pointer on the card.
+    lines: Option<Drawn>,
     texture: Option<egui::TextureId>,
     /// The model does not fit into one buffer of the card.
     too_large: bool,
@@ -105,6 +108,7 @@ impl View3d {
             viewport: Viewport::new(device),
             model: None,
             marked: None,
+            lines: None,
             texture: None,
             too_large: false,
         });
@@ -116,6 +120,7 @@ impl View3d {
             gpu.viewport.set_surface(device, surface);
             gpu.model = number;
             gpu.marked = None;
+            gpu.lines = None;
         }
         let marked = number.zip(self.marked);
         if gpu.marked != marked {
@@ -133,12 +138,26 @@ impl View3d {
             gpu.viewport.set_marks(device, &list);
             gpu.marked = marked;
         }
+        let lines = number.zip(asset.cutting).map(|(n, uv)| {
+            let hover = uv.hover.map(|(_, part, edge)| (part, edge));
+            (n, uv.stamp, hover)
+        });
+        if gpu.lines != lines {
+            let list = match (asset.model, asset.cutting) {
+                (Some(model), Some(uv)) if !gpu.too_large => seam_lines(&model.scene, uv),
+                _ => Vec::new(),
+            };
+            gpu.viewport.set_lines(device, &list);
+            gpu.lines = lines;
+        }
         let scale = ui.ctx().pixels_per_point();
         let view = View {
             camera: self.camera,
             look: Look {
                 palette: p.viewport,
                 marked: p.danger,
+                seam: p.danger,
+                pointed: p.warning,
                 shading: self.shading,
                 wires: self.wires,
                 grid: true,
@@ -206,16 +225,81 @@ impl View3d {
     }
 }
 
+/// The model, the stamp of its seams, and the edge under the pointer.
+type Drawn = (u64, u64, Option<(usize, peltit_uv::Edge)>);
+
 struct AssetView<'a> {
     model: Option<&'a crate::asset::Model>,
+    /// While the seams are shown and edited.
+    cutting: Option<&'a Uv>,
+}
+
+/// The seams and the edge under the pointer as lines on the model.
+fn seam_lines(scene: &peltit_mesh::Scene, uv: &Uv) -> Vec<Line> {
+    let line = |part: usize, edge: peltit_uv::Edge, pointed| {
+        let points = &scene.parts.get(part)?.points;
+        let [from, to] = edge.map(|i| points.get(i as usize).map(Vec3::to_array));
+        Some(Line {
+            from: from?,
+            to: to?,
+            pointed,
+        })
+    };
+    let seams = uv.edges.iter().enumerate();
+    let mut out: Vec<Line> = seams
+        .flat_map(|(part, list)| list.iter().filter_map(move |e| line(part, *e, 0.0)))
+        .collect();
+    out.extend(uv.hover.and_then(|(_, part, edge)| line(part, edge, 1.0)));
+    out
+}
+
+/// Seams under the pointer: a click changes one edge, with Shift the way
+/// from the last one, a double click the whole line.
+fn cut_seams(
+    ui: &Ui,
+    response: &egui::Response,
+    asset: &mut Asset,
+    at: Option<(usize, u32, Vec3)>,
+) {
+    let Some(done) = asset.uv.done.clone() else {
+        return;
+    };
+    let found = at.and_then(|(number, triangle, at)| {
+        let part = done.model.scene.parts.get(number)?;
+        Some((number, done.nets.get(number)?.nearest(part, triangle, at)?))
+    });
+    asset.uv.point_at(Place::Model, found);
+    let Some((number, edge)) = found.filter(|_| response.clicked()) else {
+        return;
+    };
+    let Unwrapped { model, nets, .. } = &*done;
+    let (Some(part), Some(net)) = (model.scene.parts.get(number), nets.get(number)) else {
+        return;
+    };
+    let seam = |e: &peltit_uv::Edge| asset.uv.edges.get(number).is_some_and(|l| l.contains(e));
+    let last = asset.uv.last_cut.filter(|l| l.0 == number);
+    let (edges, on) = match last {
+        // The first click of the two has changed the edge already.
+        Some((_, first, on)) if response.double_clicked() && first == edge => {
+            (peltit_uv::loop_of(part, net, edge), on)
+        }
+        Some((_, from, on)) if ui.input(|i| i.modifiers.shift) => (net.way(part, from, edge), on),
+        _ => (vec![edge], !seam(&edge)),
+    };
+    asset.uv.last_cut = Some((number, edge, on));
+    asset.cut(number, &edges, on);
 }
 
 /// The whole panel; only drawn while there is a model.
 pub fn show(ui: &mut Ui, asset: &mut Asset, tr: &Localizer) {
     // Taken out for the frame, so the models can be read beside it.
     let mut view = std::mem::take(&mut asset.view);
+    let layered = asset.shown == peltit_project::Slot::Low
+        && asset.uv.done.is_some()
+        && asset.proposal.is_none();
     let model = AssetView {
         model: asset.visible(),
+        cutting: None,
     };
     let p = controls::palette(ui);
     let rect = ui.available_rect_before_wrap();
@@ -232,32 +316,63 @@ pub fn show(ui: &mut Ui, asset: &mut Asset, tr: &Localizer) {
         view.frame(&m.surface, rect);
         view.fit = false;
     }
-    if response.clicked()
-        && let (Some(at), Some(m)) = (response.interact_pointer_pos(), model.model)
-    {
+    let cutting = layered && asset.uv.cutting;
+    let mut under = None;
+    let pointer = if cutting && !response.dragged() {
+        response.hover_pos()
+    } else {
+        response
+            .interact_pointer_pos()
+            .filter(|_| response.clicked())
+    };
+    if let (Some(at), Some(m)) = (pointer, model.model) {
         let at = at - rect.center();
         let (from, along) = view.camera.ray(
             DVec2::new(f64::from(at.x), f64::from(at.y)),
             f64::from(rect.width()),
             f64::from(rect.height()),
         );
-        view.picked = pick(&m.scene, from, along).and_then(|hit| {
-            let part = m.scene.parts.get(hit.part)?;
-            Some(Picked {
-                part: part.name.clone(),
-                polygon: *part.polygons.get(hit.triangle as usize)?,
-            })
+        let hit = pick(&m.scene, from, along);
+        under = hit.map(|h| {
+            let at = (from + along * h.distance).as_vec3();
+            (h.part, h.triangle, at)
         });
+        if response.clicked() {
+            view.picked = hit.and_then(|hit| {
+                let part = m.scene.parts.get(hit.part)?;
+                Some(Picked {
+                    part: part.name.clone(),
+                    polygon: *part.polygons.get(hit.triangle as usize)?,
+                })
+            });
+        }
     }
+    if cutting {
+        cut_seams(ui, &response, asset, under);
+    }
+    let model = AssetView {
+        model: asset.visible(),
+        cutting: cutting.then_some(&asset.uv),
+    };
     view.paint(ui, rect, &model, &p);
 
+    let mut switch = false;
     let bar = Rect::from_min_size(rect.min + vec2(10.0, 10.0), vec2(rect.width() - 20.0, 32.0));
     ui.scope_builder(egui::UiBuilder::new().max_rect(bar), |ui| {
-        ui.horizontal(|ui| view.toolbar(ui, tr, &model));
+        ui.horizontal(|ui| {
+            view.toolbar(ui, tr, &model);
+            if layered {
+                let seams = controls::icon_button(ui, Icon::SEAM, &tr.tr("view-seams"), cutting);
+                crate::tour::mark(&seams, crate::tour::Target::Seams);
+                switch = seams.clicked();
+            }
+        });
     });
     let too_large = view.gpu.as_ref().is_some_and(|g| g.too_large);
     let line = if too_large {
         Some(tr.tr("view-too-large"))
+    } else if cutting {
+        Some(tr.tr("view-seams-hint"))
     } else {
         view.picked.as_ref().map(|picked| {
             let number = picked.polygon.to_string();
@@ -279,4 +394,8 @@ pub fn show(ui: &mut Ui, asset: &mut Asset, tr: &Localizer) {
         ui.ctx().request_repaint();
     }
     asset.view = view;
+    if switch {
+        asset.uv.cutting = !asset.uv.cutting;
+        asset.uv.hover = None;
+    }
 }

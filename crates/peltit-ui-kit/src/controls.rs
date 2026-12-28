@@ -126,8 +126,11 @@ impl Widget for Button {
             Kind::Plain | Kind::Ghost => FontId::proportional(13.0),
             _ => strong(ui, 13.0),
         };
-        let galley = ui.painter().layout_no_wrap(self.text.clone(), font, ink);
         let icon = if self.icon.is_some() { 23.0 } else { 0.0 };
+        // A long text ends with an ellipsis rather than widening its panel.
+        let room = (ui.max_rect().width() - icon - 24.0).max(48.0);
+        let galley = short(ui, &self.text, font, ink, room);
+        let cut = galley.elided;
         let size = vec2(galley.size().x + icon + 24.0, 34.0);
         let (rect, response) = ui.allocate_exact_size(size, Sense::click());
         let enabled = ui.is_enabled();
@@ -154,7 +157,11 @@ impl Widget for Button {
             ui.painter().galley(egui::pos2(x, y), galley, ink);
             focus_ring(ui, &p, rect, RADIUS, &response);
         }
-        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+        let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+        if cut {
+            return response.on_hover_text(self.text);
+        }
+        response
     }
 }
 
@@ -189,6 +196,25 @@ pub fn nav_item(ui: &mut Ui, icon: Icon, label: &str, on: bool) -> Response {
 pub fn menu_item(ui: &mut Ui, label: &str, on: bool) -> Response {
     let icon = on.then_some(Icon::CHECK);
     line(ui, icon, label, on, Role::MenuItemRadio, 32.0)
+}
+
+/// A line of a menu that does something, with the keys that do the same.
+pub fn menu_action(ui: &mut Ui, icon: Icon, label: &str, keys: &str) -> Response {
+    let p = palette(ui);
+    let response = line(ui, Some(icon), label, false, Role::MenuItem, 32.0);
+    let ink = if ui.is_enabled() {
+        p.text_muted
+    } else {
+        p.border
+    };
+    ui.painter().text(
+        response.rect.right_center() - vec2(10.0, 0.0),
+        egui::Align2::RIGHT_CENTER,
+        keys,
+        FontId::proportional(12.0),
+        ink,
+    );
+    response
 }
 
 fn line(
@@ -278,10 +304,11 @@ pub fn entry(ui: &mut Ui, name: &str, detail: &str, on: bool, width: f32) -> Res
 /// An on/off switch with its label; returns whether it was changed.
 pub fn toggle(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
     let p = palette(ui);
-    let galley = ui
-        .painter()
-        .layout_no_wrap(label.to_owned(), FontId::proportional(14.0), p.text);
-    let size = vec2(galley.size().x + 50.0, 32.0);
+    // A long label takes more lines rather than widening its panel.
+    let room = (ui.max_rect().width() - 50.0).max(60.0);
+    let font = FontId::proportional(14.0);
+    let galley = ui.painter().layout(label.to_owned(), font, p.text, room);
+    let size = vec2(galley.size().x + 50.0, (galley.size().y + 6.0).max(32.0));
     let (rect, mut response) = ui.allocate_exact_size(size, Sense::click());
     if response.clicked() {
         *on = !*on;
@@ -320,14 +347,17 @@ pub fn toggle(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
 pub fn badge(ui: &mut Ui, text: &str, tone: Color32) -> Response {
     let p = palette(ui);
     let ink = p.ink_on_soft(tone);
-    let galley = ui
-        .painter()
-        .layout_no_wrap(text.to_owned(), strong(ui, 12.0), ink);
+    let room = (ui.max_rect().width() - 18.0).max(48.0);
+    let galley = short(ui, text, strong(ui, 12.0), ink, room);
+    let cut = galley.elided;
     let (rect, response) = ui.allocate_exact_size(galley.size() + vec2(18.0, 6.0), Sense::hover());
     ui.painter()
         .rect_filled(rect, CornerRadius::same(10), p.soft(tone));
     ui.painter().galley(rect.min + vec2(9.0, 3.0), galley, ink);
     response.widget_info(|| WidgetInfo::labeled(Role::Label, true, text));
+    if cut {
+        return response.on_hover_text(text);
+    }
     response
 }
 

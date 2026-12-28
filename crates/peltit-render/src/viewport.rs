@@ -38,6 +38,9 @@ impl Shading {
 pub struct Look {
     pub palette: ViewportPalette,
     pub marked: Color32,
+    pub seam: Color32,
+    /// The line under the pointer.
+    pub pointed: Color32,
     pub shading: Shading,
     pub wires: bool,
     pub grid: bool,
@@ -51,6 +54,16 @@ pub struct View {
     /// In pixels.
     pub size: [u32; 2],
     pub pixels_per_point: f32,
+}
+
+/// A thick line on the model.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct Line {
+    pub from: [f32; 3],
+    pub to: [f32; 3],
+    /// 0 for a seam, 1 for the line under the pointer.
+    pub pointed: f32,
 }
 
 #[repr(C)]
@@ -72,6 +85,8 @@ struct Uniforms {
     faces: [f32; 4],
     wires: [f32; 4],
     marked: [f32; 4],
+    seam: [f32; 4],
+    pointed: [f32; 4],
 }
 
 struct Target {
@@ -98,9 +113,11 @@ pub struct Viewport {
     wire: wgpu::RenderPipeline,
     marked: wgpu::RenderPipeline,
     behind: wgpu::RenderPipeline,
+    line: wgpu::RenderPipeline,
     target: Option<Target>,
     buffers: Option<Buffers>,
     marks: Option<wgpu::Buffer>,
+    lines: Option<wgpu::Buffer>,
     drawn: Option<View>,
 }
 
@@ -158,17 +175,30 @@ impl Viewport {
             attributes: &attributes,
         };
         let vertex_slot = Some(vertex);
+        let ends = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32];
+        let line_slot = Some(wgpu::VertexBufferLayout {
+            array_stride: size_of::<Line>() as u64,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &ends,
+        });
         let make = |name: &str, compare, write, bias: i32, lines| {
             let screen = matches!(name, "fs_background" | "fs_grid");
+            let thick = name == "fs_line";
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(name),
                 layout: Some(&pipelines),
                 vertex: wgpu::VertexState {
                     module: &module,
-                    entry_point: Some(if screen { "vs_screen" } else { "vs_mesh" }),
+                    entry_point: Some(match (screen, thick) {
+                        (true, _) => "vs_screen",
+                        (_, true) => "vs_line",
+                        _ => "vs_mesh",
+                    }),
                     compilation_options: Default::default(),
                     buffers: if screen {
                         &[]
+                    } else if thick {
+                        std::slice::from_ref(&line_slot)
                     } else {
                         std::slice::from_ref(&vertex_slot)
                     },
@@ -219,11 +249,13 @@ impl Viewport {
             wire: make("fs_wire", LessEqual, false, 0, true),
             marked: make("fs_marked", LessEqual, false, 0, false),
             behind: make("fs_marked_behind", Always, false, 0, false),
+            line: make("fs_line", LessEqual, false, -4, false),
             uniforms,
             group,
             target: None,
             buffers: None,
             marks: None,
+            lines: None,
             drawn: None,
         }
     }
@@ -259,6 +291,22 @@ impl Viewport {
                 .then(|| make(bytemuck::cast_slice(&s.wires), wgpu::BufferUsages::INDEX)),
         });
         self.marks = None;
+        self.lines = None;
+        self.drawn = None;
+    }
+
+    /// Takes the thick lines to draw on the model.
+    pub fn set_lines(&mut self, device: &wgpu::Device, lines: &[Line]) {
+        // What does not fit is left out rather than ending the program.
+        let most = device.limits().max_buffer_size as usize / size_of::<Line>();
+        let lines = &lines[..lines.len().min(most)];
+        self.lines = (!lines.is_empty()).then(|| {
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("lines"),
+                contents: bytemuck::cast_slice(lines),
+                usage: wgpu::BufferUsages::VERTEX,
+            })
+        });
         self.drawn = None;
     }
 
@@ -338,6 +386,13 @@ impl Viewport {
                 pass.set_pipeline(&self.grid);
                 pass.draw(0..3, 0..1);
             }
+            if let (Some(b), Some(lines)) = (&self.buffers, &self.lines) {
+                pass.set_pipeline(&self.line);
+                pass.set_vertex_buffer(0, lines.slice(..));
+                let count = lines.size() / size_of::<Line>() as u64;
+                pass.draw(0..6, 0..count as u32);
+                pass.set_vertex_buffer(0, b.vertices.slice(..));
+            }
             if let (Some(_), Some(marks)) = (&self.buffers, &self.marks) {
                 elements(&mut pass, &self.behind, marks);
             }
@@ -406,9 +461,9 @@ fn uniforms(view: &View, size: [u32; 2]) -> Uniforms {
     Uniforms {
         clip: clip.to_cols_array_2d(),
         unclip: clip.inverse().to_cols_array_2d(),
-        eye: four(eye, 0.0),
+        eye: four(eye, size[0] as f32),
         back: four(back, view.look.shading as u32 as f32),
-        right: four(right, 0.0),
+        right: four(right, size[1] as f32),
         grid: [
             10f64.powf(level.ceil()) as f32,
             (1.0 - (level.ceil() - level)) as f32,
@@ -425,5 +480,7 @@ fn uniforms(view: &View, size: [u32; 2]) -> Uniforms {
         faces: colour(p.faces),
         wires: colour(p.edges),
         marked: colour(view.look.marked),
+        seam: colour(view.look.seam),
+        pointed: colour(view.look.pointed),
     }
 }

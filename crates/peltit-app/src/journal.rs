@@ -39,6 +39,7 @@ pub enum Event {
     ProjectRecovered { file: String },
     ModelOpened { file: String, triangles: String },
     ModelFailed { file: String, reason: String },
+    ModelWritten { file: String },
 }
 
 impl Event {
@@ -69,6 +70,7 @@ impl Event {
             Event::ProjectRecovered { .. } => "journal-project-recovered",
             Event::ModelOpened { .. } => "journal-model-opened",
             Event::ModelFailed { .. } => "journal-model-failed",
+            Event::ModelWritten { .. } => "journal-model-written",
         }
     }
 
@@ -79,6 +81,7 @@ impl Event {
             Event::SettingsReset { file }
             | Event::ReportSaved { file }
             | Event::ProjectOpened { file }
+            | Event::ModelWritten { file }
             | Event::ProjectSaved { file }
             | Event::ProjectRecovered { file } => vec![("file", file)],
             Event::ModelOpened { file, triangles } => {

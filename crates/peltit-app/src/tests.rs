@@ -5,6 +5,8 @@
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable as _;
 
+use std::sync::Arc;
+
 use peltit_project::Slot;
 
 use super::*;
@@ -279,7 +281,7 @@ fn model_file(dir: &std::path::Path, from: &str, name: &str) -> std::path::PathB
 fn wait(w: &mut Harness<'_, PeltItApp>) {
     let start = std::time::Instant::now();
     w.step();
-    while !w.state().asset.jobs.is_empty() {
+    while !w.state().asset.jobs.is_empty() || w.state().asset.uv.progress().is_some() {
         assert!(start.elapsed().as_secs() < 60, "a job does not end");
         std::thread::sleep(std::time::Duration::from_millis(5));
         w.step();
@@ -409,6 +411,315 @@ fn the_import_tour_leaves_the_project_alone() {
         assert_eq!(w.state().asset.history.now(), &mine);
         assert!(w.state().asset.visible().is_some());
     }
+}
+
+/// The tour of the UV by its real actions.
+#[test]
+fn the_uv_tour_leaves_the_project_alone() {
+    for (language, names) in [
+        (
+            "en",
+            [
+                "Unwrap",
+                "Seams: show and edit",
+                "Stretch map",
+                "Turn by 90°",
+            ],
+        ),
+        (
+            "ru",
+            [
+                "Развернуть",
+                "Швы: показать и править",
+                "Карта растяжений",
+                "Повернуть на 90°",
+            ],
+        ),
+    ] {
+        let mut w = window([960.0, 600.0], settings(language, "light"));
+        w.state_mut().start_tour(tour::Course::Uv);
+        w.run();
+        for step in 0..5 {
+            assert_eq!(w.state().tour.as_ref().unwrap().step, step);
+            let target = w.state().tour.as_ref().unwrap().target().unwrap();
+            let rect = tour::last_place(&w.ctx, target).unwrap();
+            assert!(
+                w.ctx.content_rect().contains_rect(rect),
+                "{target:?} {rect}"
+            );
+            if step == 3 {
+                let at = island_at(&w, 0);
+                click(&mut w, at);
+            } else {
+                // The same button may be in two panels; the tour lights one.
+                click(&mut w, rect.center());
+                let name = names[if step == 4 { 3 } else { step }];
+                assert!(
+                    step == 0 || w.query_all_by_label(name).count() > 0,
+                    "{name}"
+                );
+            }
+            wait(&mut w);
+        }
+        assert!(w.state().tour.is_none() && w.state().stash.is_none());
+        assert!(w.state().settings.tours["uv"].passed);
+        assert!(w.state().asset.history.now().is_empty());
+    }
+}
+
+fn click(w: &mut Harness<'_, PeltItApp>, at: egui::Pos2) {
+    w.hover_at(at);
+    w.step();
+    for pressed in [true, false] {
+        w.event(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        w.step();
+    }
+}
+
+/// Where the middle of a triangle of island `i` is on the screen.
+fn island_at(w: &Harness<'_, PeltItApp>, i: usize) -> egui::Pos2 {
+    let asset = &w.state().asset;
+    let island = &asset.uv.done.as_ref().unwrap().layout.islands[i];
+    let [a, b, c] = island.corner_uv(island.corners.len() / 2);
+    let map = tour::last_place(&w.ctx, tour::Target::UvMap).unwrap();
+    asset.uv.view.to_screen(map, (a + b + c) / 3.0)
+}
+
+/// From the button to the file: unwrapped, moved with the mouse, undone,
+/// saved, and written with the UV that is seen.
+#[test]
+fn a_model_is_unwrapped_edited_and_exported() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut w = window_in(dir.path());
+    open(
+        &mut w,
+        vec![model_file(dir.path(), "model.glb", "crate_low.glb")],
+    );
+    let raw = w.state().asset.visible().unwrap().scene.clone();
+    let start = w.get_all_by_label("Unwrap").next().unwrap();
+    start.click();
+    w.step();
+    wait(&mut w);
+    let done = w.state().asset.unwrapped().unwrap().clone();
+    assert!(done.layout.over.iter().all(|o| !o) && done.layout.used > 0.2);
+    let shown = w.state().asset.visible().unwrap();
+    assert!(Arc::ptr_eq(&shown.scene, &done.model.scene));
+
+    // Dragged with the mouse, an island goes along with the pointer.
+    let from = island_at(&w, 0);
+    let before = done.layout.islands[0].uv[0];
+    let to = from + egui::vec2(24.0, 12.0);
+    w.hover_at(from);
+    w.step();
+    w.drag_at(from);
+    w.step();
+    w.hover_at(from + egui::vec2(12.0, 6.0));
+    w.step();
+    w.hover_at(to);
+    w.step();
+    assert!(w.state().asset.uv.view.preview.is_some());
+    w.drop_at(to);
+    w.step();
+    wait(&mut w);
+    assert!(w.state().asset.uv.view.preview.is_none());
+    let moved = w.state().asset.unwrapped().unwrap().clone();
+    let by = moved.layout.islands[0].uv[0] - before;
+    let zoom = (island_at(&w, 0) - from).x / by.x;
+    assert!(
+        (by.x * zoom - 24.0).abs() < 1.5 && by.x > 0.0 && by.y > 0.0,
+        "{by}"
+    );
+
+    // Undo brings the old place back, redo the new one.
+    w.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    w.step();
+    wait(&mut w);
+    let undone = w.state().asset.unwrapped().unwrap().clone();
+    assert_eq!(undone.layout.islands[0].uv, done.layout.islands[0].uv);
+    w.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Y);
+    w.step();
+    wait(&mut w);
+
+    // The file has the same triangles and the UV of the map.
+    let ctx = w.ctx.clone();
+    let file = dir.path().join("out.glb");
+    w.state_mut().write_mesh(&ctx, Some(file.clone()));
+    until(&mut w, |a| !a.toasts.is_empty());
+    let read = peltit_mesh::load(&file, None, &|| false).unwrap();
+    let now = &w.state().asset.unwrapped().unwrap().model.scene;
+    for ((a, b), old) in read.parts.iter().zip(&now.parts).zip(&raw.parts) {
+        assert_eq!(a.uvs, b.uvs);
+        assert_ne!(b.uvs, old.uvs);
+        assert_eq!(a.triangles.len(), old.triangles.len());
+    }
+    // The model of the project itself is never written over.
+    let own = dir.path().join("crate_low.glb");
+    let bytes = std::fs::read(&own).unwrap();
+    w.state_mut().write_mesh(&ctx, Some(own.clone()));
+    w.run();
+    assert!(w.state().toasts.iter().any(|t| t.is_error()));
+    assert_eq!(std::fs::read(&own).unwrap(), bytes);
+
+    // Saved and opened again, the layout is the same.
+    let project = dir.path().join("p.peltit");
+    w.state_mut().save_as(Some(project.clone()));
+    until(&mut w, |a| a.asset.history.is_saved());
+    let islands = w.state().asset.unwrapped().unwrap().layout.islands.clone();
+    w.state_mut().open_files(&ctx, vec![project]);
+    let old = w.state().asset.model(Slot::Low).unwrap().number;
+    until(&mut w, |a| {
+        let new = a.asset.model(Slot::Low).is_some_and(|m| m.number != old);
+        new && a.asset.unwrapped().is_some()
+    });
+    let again = &w.state().asset.unwrapped().unwrap().layout.islands;
+    assert_eq!(again.len(), islands.len());
+    assert!(again.iter().zip(islands.iter()).all(|(a, b)| a.uv == b.uv));
+}
+
+/// A click on an edge of the model makes a seam, another takes it away.
+#[test]
+fn seams_are_cut_on_the_model() {
+    let mut w = window([1440.0, 900.0], settings("en", "light"));
+    w.state_mut().asset = sample::unwrapped(None, 2);
+    w.run();
+    let seams = |w: &Harness<'_, PeltItApp>| -> usize {
+        w.state().asset.uv.edges.iter().map(Vec::len).sum()
+    };
+    let before = seams(&w);
+    // Somewhere under the tools of the 3D view is the ball.
+    let tools = tour::last_place(&w.ctx, tour::Target::Seams).unwrap();
+    let mut at = tools.center();
+    while w.state().asset.uv.hover.is_none() {
+        at += egui::vec2(-1.0, 12.0);
+        assert!(at.y < 880.0, "the ball is not found");
+        w.hover_at(at);
+        w.step();
+    }
+    at.y += 30.0;
+    w.hover_at(at);
+    w.step();
+    let (_, part, edge) = w.state().asset.uv.hover.unwrap();
+    let was = w.state().asset.uv.edges[part].contains(&edge);
+    click(&mut w, at);
+    wait(&mut w);
+    let asset = &w.state().asset;
+    assert!(matches!(
+        asset.history.now().uv().unwrap().cut,
+        peltit_uv::Cut::Seams { .. }
+    ));
+    assert_eq!(asset.uv.edges[part].contains(&edge), !was);
+    assert_eq!(seams(&w).abs_diff(before), 1);
+    // Long after, so it is not a double click.
+    for _ in 0..60 {
+        w.step();
+    }
+    click(&mut w, at);
+    wait(&mut w);
+    assert_eq!(seams(&w), before);
+}
+
+/// Several files share one map; the seams of one model are not used for
+/// another.
+#[test]
+fn an_atlas_holds_the_models_of_several_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut w = window_in(dir.path());
+    let first = model_file(dir.path(), "model.glb", "a_low.glb");
+    let second = model_file(dir.path(), "model.obj", "b.obj");
+    open(&mut w, vec![first]);
+    let alone = w.state().asset.visible().unwrap().scene.triangles();
+    w.state_mut().asset.start_uv(peltit_uv::Cut::default());
+    w.step();
+    wait(&mut w);
+    w.state_mut()
+        .asset
+        .move_islands(&[0], unwrap::Delta::shift(glam::Vec2::X));
+    w.step();
+    wait(&mut w);
+    let ctx = w.ctx.clone();
+    w.state_mut().asset.share(&ctx, vec![second]);
+    w.step();
+    wait(&mut w);
+    let done = w.state().asset.unwrapped().unwrap();
+    assert_eq!(done.model.scene.triangles(), 2 * alone);
+    assert!(done.layout.lost && done.layout.over.iter().all(|o| !o));
+    w.get_by_label("b.obj");
+    // The next change starts from what is seen.
+    w.state_mut().asset.change_uv(|s| s.padding = 8);
+    w.step();
+    wait(&mut w);
+    assert!(!w.state().asset.unwrapped().unwrap().layout.lost);
+    w.get_by_label("Remove b.obj").click();
+    w.step();
+    wait(&mut w);
+    assert_eq!(w.state().asset.visible().unwrap().scene.triangles(), alone);
+}
+
+/// How long the window thinks about a frame with 100,000 triangles on the
+/// map: `cargo test --release -p peltit-app -- --ignored --nocapture uv_frames`.
+#[test]
+#[ignore = "measures; needs a release build"]
+fn uv_frames() {
+    let mut w = window([1440.0, 900.0], settings("en", "light"));
+    w.state_mut().asset = sample::large(158);
+    w.run();
+    let start = std::time::Instant::now();
+    w.state_mut().asset.start_uv(peltit_uv::Cut::default());
+    until(&mut w, |a| a.asset.unwrapped().is_some());
+    let asset = &w.state().asset;
+    println!(
+        "{} triangles, all of the work {:?}",
+        asset.visible().unwrap().scene.triangles(),
+        start.elapsed()
+    );
+    let map = tour::last_place(&w.ctx, tour::Target::UvMap).unwrap();
+    let from = island_at(&w, 0);
+    for what in ["hover", "heat", "drag"] {
+        w.state_mut().asset.uv.view.heat = what == "heat";
+        if what == "drag" {
+            w.hover_at(from);
+            w.step();
+            w.drag_at(from);
+            w.step();
+        }
+        let mut times = Vec::new();
+        for i in 0..120 {
+            let t = i as f32 / 120.0;
+            let at = map.center() + egui::vec2(150.0 * (t * 9.0).cos(), 150.0 * (t * 9.0).sin());
+            w.hover_at(at);
+            let start = std::time::Instant::now();
+            w.step();
+            let shapes = w.output().shapes.clone();
+            let _ = w.ctx.tessellate(shapes, 1.0);
+            times.push(start.elapsed().as_secs_f32() * 1000.0);
+        }
+        times.sort_by(f32::total_cmp);
+        println!(
+            "{what}: median {:.1} ms, 99% {:.1} ms",
+            times[60], times[118]
+        );
+    }
+}
+
+#[test]
+fn a_cancelled_unwrap_is_told_and_can_be_tried_again() {
+    let mut w = window([1440.0, 900.0], settings("en", "light"));
+    w.state_mut().asset = sample::unwrapped(None, 0);
+    w.state_mut().asset.start_uv(peltit_uv::Cut::default());
+    let ctx = w.ctx.clone();
+    w.state_mut().asset.tend_uv(&ctx);
+    w.state_mut().asset.cancel_uv();
+    w.run();
+    let retry = w.get_all_by_label("Try again").next().unwrap();
+    retry.click();
+    w.step();
+    wait(&mut w);
+    assert!(w.state().asset.unwrapped().is_some());
 }
 
 /// A window whose files go to `dir`.
@@ -550,10 +861,7 @@ fn a_lost_model_is_named_and_can_be_found_again() {
 #[ignore = "draws pictures for a person to look at"]
 fn view_pictures() {
     use peltit_render::Shading;
-    let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/pictures");
-    std::fs::create_dir_all(&out).unwrap();
-    let dir = tempfile::tempdir().unwrap();
-    for (name, language, theme, shading) in [
+    draw_views(&[
         ("view-dark", "ru", "dark", Shading::Plain),
         ("view-light", "en", "light", Shading::Checker),
         ("view-repair", "ru", "light", Shading::Facing),
@@ -563,7 +871,28 @@ fn view_pictures() {
         ("view-unsaved", "en", "light", Shading::Plain),
         ("view-small", "ru", "dark", Shading::Plain),
         ("view-flat", "ru", "light", Shading::Normals),
-    ] {
+    ]);
+}
+
+#[test]
+#[ignore = "draws pictures for a person to look at"]
+fn uv_view_pictures() {
+    use peltit_render::Shading;
+    draw_views(&[
+        ("uv-light", "ru", "light", Shading::Checker),
+        ("uv-dark", "en", "dark", Shading::Plain),
+        ("uv-heat", "ru", "dark", Shading::Plain),
+        ("uv-udim", "en", "light", Shading::Checker),
+        ("uv-tour", "ru", "light", Shading::Plain),
+        ("uv-empty", "ru", "dark", Shading::Plain),
+    ]);
+}
+
+fn draw_views(shots: &[(&str, &str, &str, peltit_render::Shading)]) {
+    let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/pictures");
+    std::fs::create_dir_all(&out).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    for &(name, language, theme, shading) in shots {
         let settings = settings(language, theme);
         let mut w = Harness::builder()
             .with_size(if name == "view-small" {
@@ -571,6 +900,7 @@ fn view_pictures() {
             } else {
                 [1440.0, 900.0]
             })
+            .with_max_steps(20)
             .wgpu()
             .build_eframe(|cc| {
                 let mut app = PeltItApp::new(None, settings, None);
@@ -604,6 +934,43 @@ fn view_pictures() {
             app.asset = sample::asset(render, 0);
             app.asset.view.marked = Some(peltit_mesh::Fault::Turned);
             app.asset.view.wires = true;
+        } else if name == "uv-tour" {
+            let app = w.state_mut();
+            app.settings.tours.entry("uv".into()).or_default().step = 3;
+            app.start_tour(tour::Course::Uv);
+        } else if name.starts_with("uv-") && name != "uv-empty" {
+            let app = w.state_mut();
+            app.layouts.choose(layout::Preset::Uv.id());
+            if name != "uv-heat" {
+                let render = app.asset.view.render.clone();
+                app.asset = sample::unwrapped(render, 1);
+                app.asset.view.shading = shading;
+            }
+            app.asset.show(Slot::Low);
+            app.asset.start_uv(peltit_uv::Cut::default());
+            app.asset.uv.cutting = name != "uv-udim";
+            app.asset.uv.view.heat = name == "uv-heat";
+            if name == "uv-udim" {
+                app.asset.change_uv(|s| {
+                    s.tiles = 3;
+                    s.density = Some(4500.0);
+                });
+            }
+            w.step();
+            wait(&mut w);
+            if name == "uv-dark" {
+                let asset = &mut w.state_mut().asset;
+                let key = asset.unwrapped().unwrap().layout.islands[1].key();
+                asset.uv.view.picked.insert(key);
+                asset.uv.view.picked.insert((0, 0));
+                asset.move_islands(&[0], unwrap::Delta::shift(glam::Vec2::new(0.1, 0.1)));
+                w.step();
+                wait(&mut w);
+            }
+        } else if name == "uv-empty" {
+            let app = w.state_mut();
+            app.layouts.choose(layout::Preset::Uv.id());
+            app.asset.show(Slot::Low);
         } else if name == "view-unsaved" {
             w.state_mut().keeper.question = Some(project::Next::New);
         }

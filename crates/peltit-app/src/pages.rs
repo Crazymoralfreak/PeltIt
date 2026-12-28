@@ -62,7 +62,7 @@ impl PeltItApp {
             self.layout_menu(ui);
             let open = Button::new(self.tr.tr("model-open")).icon(Icon::IMPORT);
             if ui.add(open).clicked() {
-                self.asset.ask = Some(None);
+                self.asset.ask = Some(crate::asset::Ask::Models(None));
             }
             self.project_buttons(ui);
         });

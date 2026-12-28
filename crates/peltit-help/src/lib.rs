@@ -34,6 +34,7 @@ macro_rules! article {
 pub const ARTICLES: &[Article] = &[
     article!("start"),
     article!("models"),
+    article!("uv"),
     article!("projects"),
     article!("panels"),
     article!("settings"),

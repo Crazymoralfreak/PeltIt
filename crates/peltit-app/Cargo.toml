@@ -31,7 +31,9 @@ peltit-settings = { path = "../peltit-settings" }
 peltit-system = { path = "../peltit-system" }
 peltit-update = { path = "../peltit-update" }
 peltit-ui-kit = { path = "../peltit-ui-kit" }
+peltit-uv = { path = "../peltit-uv" }
 pollster = "1.0.3"
+rayon = "1.12.0"
 rfd = "0.18.0"
 # Not JSON: a layout holds infinite numbers.
 ron = "0.12.3"
