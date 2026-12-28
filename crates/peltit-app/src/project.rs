@@ -132,7 +132,9 @@ impl PeltItApp {
     pub(crate) fn begin_project(&mut self) {
         if let Some(paths) = &self.paths {
             let folder = paths.autosave_dir();
-            self.keeper.found = find_copy(&folder);
+            if self.measuring.is_none() {
+                self.keeper.found = find_copy(&folder);
+            }
             self.keeper.copy = Copy::new(&folder);
         }
     }
@@ -187,7 +189,11 @@ impl PeltItApp {
             self.keeper.title = title;
         }
         self.copy_project();
-        if closing && !self.keeper.let_go && !self.asset.history.is_saved() {
+        if closing
+            && !self.keeper.let_go
+            // Nobody is there to answer.
+            && self.measuring.is_none() && !self.asset.history.is_saved()
+        {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.keeper.question = Some(Next::Close);
         }

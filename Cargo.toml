@@ -31,3 +31,82 @@ panic = "unwind"
 lto = "thin"
 codegen-units = 1
 strip = "debuginfo"
+
+# The budget is 25 MB. Code around the window is made small; what draws,
+# reads and computes is made fast.
+[profile.release.package."*"]
+opt-level = "s"
+[profile.release.package.ecolor]
+opt-level = 3
+[profile.release.package.egui]
+opt-level = 3
+[profile.release.package.emath]
+opt-level = 3
+[profile.release.package.epaint]
+opt-level = 3
+[profile.release.package.egui-wgpu]
+opt-level = 3
+[profile.release.package.egui_dock]
+opt-level = 3
+[profile.release.package.glam]
+opt-level = 3
+[profile.release.package.rayon]
+opt-level = 3
+[profile.release.package.rayon-core]
+opt-level = 3
+[profile.release.package.bytemuck]
+opt-level = 3
+[profile.release.package.ufbx]
+opt-level = 3
+[profile.release.package.miniz_oxide]
+opt-level = 3
+[profile.release.package.flate2]
+opt-level = 3
+[profile.release.package.zlib-rs]
+opt-level = 3
+[profile.release.package.crc32fast]
+opt-level = 3
+[profile.release.package.memchr]
+opt-level = 3
+[profile.release.package.png]
+opt-level = 3
+[profile.release.package.fdeflate]
+opt-level = 3
+[profile.release.package.simd-adler32]
+opt-level = 3
+[profile.release.package.serde_json]
+opt-level = 3
+[profile.release.package.base64]
+opt-level = 3
+[profile.release.package.gltf]
+opt-level = 3
+[profile.release.package.gltf-json]
+opt-level = 3
+[profile.release.package.skrifa]
+opt-level = 3
+[profile.release.package.read-fonts]
+opt-level = 3
+[profile.release.package.vello_cpu]
+opt-level = 3
+[profile.release.package.vello_common]
+opt-level = 3
+[profile.release.package.fearless_simd]
+opt-level = 3
+[profile.release.package.peniko]
+opt-level = 3
+[profile.release.package.kurbo]
+opt-level = 3
+[profile.release.package.hashbrown]
+opt-level = 3
+[profile.release.package.crossbeam-epoch]
+opt-level = 3
+[profile.release.package.crossbeam-deque]
+opt-level = 3
+[profile.release.package.wgpu]
+opt-level = 3
+[profile.release.package.wgpu-core]
+opt-level = 3
+[profile.release.package.wgpu-hal]
+opt-level = 3
+[profile.release.package.smallvec]
+opt-level = 3
