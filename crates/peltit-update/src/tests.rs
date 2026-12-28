@@ -138,3 +138,14 @@ fn check_then_download_verifies_the_file() {
         Err(UpdateError::BadSignature)
     ));
 }
+
+#[test]
+#[ignore = "needs the network"]
+fn a_real_server_is_read_and_a_false_one_refused() {
+    let fetch = HttpFetch::default();
+    let text = fetch.fetch("https://github.com/robots.txt", 1 << 20);
+    assert!(!text.unwrap().is_empty());
+    // Its certificate has run out.
+    let bad = fetch.fetch("https://expired.badssl.com/", 1 << 20);
+    assert!(matches!(bad, Err(UpdateError::Network(_))), "{bad:?}");
+}

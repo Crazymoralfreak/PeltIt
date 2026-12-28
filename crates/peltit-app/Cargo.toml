@@ -12,11 +12,12 @@ publish = false
 workspace = true
 
 [dependencies]
-eframe = { version = "0.38.1", default-features = false, features = ["wgpu", "accesskit", "links", "persistence", "wayland", "x11"] }
+eframe = { version = "0.38.1", default-features = false, features = ["wgpu_no_default_features", "accesskit", "links", "persistence", "wayland", "x11"] }
 # Without this the window keeps a clipboard of its own, and nothing can be
 # pasted from another program.
 egui-winit = { version = "0.38.1", default-features = false, features = ["clipboard"] }
-egui_commonmark = "0.27.0"
+# Without its search and images: they bring a second engine for patterns.
+egui_commonmark = { version = "0.27.0", default-features = false, features = ["pulldown_cmark"] }
 egui_dock = { version = "0.23.0", features = ["serde"] }
 glam = "0.34.4"
 jiff = "1.1.1"

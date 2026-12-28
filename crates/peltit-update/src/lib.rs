@@ -183,8 +183,18 @@ impl Default for HttpFetch {
         let config = ureq::Agent::config_builder()
             .timeout_connect(Some(Duration::from_secs(10)))
             .timeout_global(Some(Duration::from_secs(600)))
-            .user_agent(concat!("PeltIt/", env!("CARGO_PKG_VERSION")))
-            .build();
+            .user_agent(concat!("PeltIt/", env!("CARGO_PKG_VERSION")));
+        #[cfg(windows)]
+        let config = {
+            use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
+            config.tls_config(
+                TlsConfig::builder()
+                    .provider(TlsProvider::NativeTls)
+                    .root_certs(RootCerts::PlatformVerifier)
+                    .build(),
+            )
+        };
+        let config = config.build();
         Self {
             agent: config.into(),
         }

@@ -3,18 +3,21 @@
 //! Images of PeltIt. Every image is kept with 16 bits in a channel, so that
 //! nothing is lost between baking, changing and writing.
 
+mod dds;
 mod field;
 pub mod normals;
 pub mod pack;
 pub mod photo;
+mod write;
 
-use std::io::{BufWriter, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use glam::{Vec2, Vec4};
 use rayon::prelude::*;
 
 pub use field::Field;
+pub use write::{File, Holds};
 
 /// The longest side of an image that is read or made.
 pub const MAX_SIDE: u32 = 16384;
@@ -162,25 +165,7 @@ impl Image {
 
     /// Writes a PNG with 8 or 16 bits in a channel, whole or not at all.
     pub fn write_png(&self, path: &Path, deep: bool) -> Result<(), Error> {
-        let mut temporary = path.as_os_str().to_owned();
-        temporary.push(".tmp");
-        let temporary = PathBuf::from(temporary);
-        let done = (|| {
-            let file = std::fs::File::create(&temporary)?;
-            let mut out = BufWriter::with_capacity(1 << 20, file);
-            self.encode(&mut out, deep)?;
-            out.flush()?;
-            out.get_ref().sync_all()?;
-            drop(out);
-            std::fs::rename(&temporary, path)
-        })();
-        done.map_err(|e: std::io::Error| {
-            let _ = std::fs::remove_file(&temporary);
-            Error::Io {
-                file: path.to_owned(),
-                reason: e.to_string(),
-            }
-        })
+        write::whole(path, |out| self.encode(out, deep))
     }
 
     fn encode(&self, out: &mut impl Write, deep: bool) -> std::io::Result<()> {
@@ -204,10 +189,7 @@ impl Image {
             let bytes: Vec<u8> = if deep {
                 band.iter().flat_map(|v| v.to_be_bytes()).collect()
             } else {
-                // 257 is what a step of 8 bits is in 16.
-                band.iter()
-                    .map(|v| ((u32::from(*v) + 128) / 257) as u8)
-                    .collect()
+                band.iter().map(|v| write::byte(*v)).collect()
             };
             stream.write_all(&bytes)?;
         }
@@ -256,6 +238,10 @@ impl Image {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod maps_tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod write_tests;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
