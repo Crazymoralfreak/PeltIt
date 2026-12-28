@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The `peltit` executable: it opens the window.
+//! The `peltit` executable: it opens the window, or runs a command.
 
 // No console window behind the application on Windows.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -10,10 +10,20 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use clap::Parser;
+use peltit_cli::Command;
 
 #[derive(Parser)]
-#[command(name = "peltit", version)]
+#[command(
+    name = "peltit",
+    version,
+    about = "PeltIt: UV, baking and textures for game assets",
+    after_help = "Without a command it opens the window. Commands end with 0 when all went well, 1 when a file failed and 2 when the command makes no sense.",
+    args_conflicts_with_subcommands = true
+)]
 struct Cli {
+    #[command(subcommand)]
+    command: Option<Command>,
+
     /// A project or models to open.
     files: Vec<PathBuf>,
 
@@ -29,7 +39,23 @@ struct Cli {
 
 fn main() -> ExitCode {
     let started = Instant::now();
+    // Also for the help and for what clap finds wrong.
+    if std::env::args_os().len() > 1 {
+        peltit_system::attach_console();
+    }
     let cli = Cli::parse();
+    if let Some(command) = cli.command {
+        return match peltit_settings::Paths::detect() {
+            Ok(paths) => {
+                let (mut out, mut err) = (std::io::stdout(), std::io::stderr());
+                peltit_cli::run(command, &paths, &mut out, &mut err).into()
+            }
+            Err(e) => {
+                eprintln!("peltit: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     // The window may change the folder; a name given here must hold.
     let files = cli
         .files

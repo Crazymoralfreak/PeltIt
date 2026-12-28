@@ -81,6 +81,11 @@ impl Paths {
         self.data.join("materials")
     }
 
+    /// The saved recipes.
+    pub fn recipes_dir(&self) -> PathBuf {
+        self.data.join("recipes")
+    }
+
     /// Where the panels are; rebuilt from the standard layout if unreadable.
     pub fn layout_file(&self) -> PathBuf {
         self.config.join("layout.ron")

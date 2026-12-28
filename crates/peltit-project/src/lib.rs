@@ -10,9 +10,11 @@
 //! be moved or handed over as a whole.
 
 mod file;
+mod graph;
 mod history;
+mod recipe;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use peltit_bake::Settings as Bake;
@@ -24,11 +26,13 @@ use peltit_uv::Settings;
 use serde::{Deserialize, Serialize};
 
 pub use file::{Error, Loaded, load, read, save, write};
+pub use graph::{BRANCHES, Kind, MOST, Node, Project, Source, Wire};
 pub use history::History;
+pub use recipe::{RECIPE, Recipe};
 
 /// The version of the file. It grows when an older PeltIt could not read
 /// the file rightly.
-pub const FORMAT: u32 = 3;
+pub const FORMAT: u32 = 4;
 pub const EXTENSION: &str = "peltit";
 
 /// What a model is for.
@@ -95,6 +99,35 @@ pub enum Op {
         #[serde(flatten)]
         how: Box<Export>,
     },
+    /// Writes the baked maps as they are.
+    Maps {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        folder: Option<PathBuf>,
+    },
+    /// Gives the Low-Polys of a folder one after another; models beside them
+    /// that are called alike are their High-Poly and cage.
+    Files {
+        folder: PathBuf,
+        /// The folders in it too.
+        #[serde(default)]
+        deep: bool,
+    },
+    /// Sends the asset one way or the other.
+    Check {
+        #[serde(flatten)]
+        when: When,
+    },
+    /// Makes the maps of its input again with a wider reach of the rays, as
+    /// long as the question holds and no more than so many times.
+    Retry {
+        #[serde(flatten)]
+        when: When,
+        times: u32,
+        /// How much wider each time.
+        wider: f32,
+    },
+    /// Goes on with the first of its inputs that has something.
+    Join,
 }
 
 /// Where the asset goes, and how. The preset is here as a whole: the one it
@@ -230,347 +263,87 @@ impl Levels {
 }
 
 impl Op {
-    /// How many nodes it takes from.
-    fn inputs(&self) -> std::ops::RangeInclusive<usize> {
+    fn check(&self, id: u32) -> Result<(), String> {
+        if let Op::Material { layers, .. } = self {
+            layers.iter().try_for_each(Worn::check)?;
+        }
+        let sound = match self {
+            Op::Material { layers, textures } => layers.len() <= Worn::MOST && textures.is_sound(),
+            Op::Unwrap { how } => how.is_sound(),
+            Op::Bake { how } => how.is_sound(),
+            Op::Levels { what } => what.is_sound(),
+            Op::Reduce { triangles } => *triangles > 0,
+            Op::Export { how } => how.is_sound(),
+            Op::Model { frame, .. } => frame.is_none_or(|f| f.unit.is_finite() && f.unit > 0.0),
+            Op::Check { when } => when.is_sound(),
+            Op::Retry { when, times, wider } => {
+                when.is_sound()
+                    && when.what == Measure::Missed
+                    && (1..=10).contains(times)
+                    && (1.1..=10.0).contains(wider)
+            }
+            Op::Maps { .. } | Op::Files { .. } | Op::Repair { .. } | Op::Join => true,
+        };
+        if sound {
+            Ok(())
+        } else {
+            Err(format!("node {id} has senseless numbers"))
+        }
+    }
+}
+
+/// Something of an asset that a number tells.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Measure {
+    /// The percent of the pixels whose rays hit nothing.
+    #[default]
+    Missed,
+    Triangles,
+    /// Triangles with faults that a bake would show.
+    Faults,
+    /// Parts without a UV.
+    NoUv,
+}
+
+impl Measure {
+    pub const ALL: [Measure; 4] = [
+        Measure::Missed,
+        Measure::Triangles,
+        Measure::Faults,
+        Measure::NoUv,
+    ];
+
+    /// What must have flown in to know it.
+    pub fn needs(self) -> Kind {
         match self {
-            Op::Model { .. } => 0..=0,
-            Op::Repair { .. }
-            | Op::Unwrap { .. }
-            | Op::Reduce { .. }
-            | Op::Levels { .. }
-            | Op::Material { .. }
-            | Op::Export { .. } => 1..=1,
-            Op::Bake { .. } => 1..=4,
+            Measure::Missed => Kind::Maps,
+            _ => Kind::Mesh,
         }
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Node {
-    pub id: u32,
-    #[serde(flatten)]
-    pub op: Op,
-    /// The nodes it takes from.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub inputs: Vec<u32>,
+/// A question to an asset.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct When {
+    pub what: Measure,
+    /// Asks for less than the limit, not for more.
+    pub below: bool,
+    pub limit: f64,
 }
 
-/// All that makes one model of the asset.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Source {
-    pub path: PathBuf,
-    pub more: Vec<PathBuf>,
-    pub frame: Option<Frame>,
-    pub repair: Option<Repair>,
-    /// The triangles that are left of the model.
-    pub reduce: Option<u32>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct Project {
-    nodes: Vec<Node>,
-}
-
-impl Project {
-    pub fn nodes(&self) -> &[Node] {
-        &self.nodes
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.nodes.is_empty()
-    }
-
-    fn model(&self, wanted: Slot) -> Option<&Node> {
-        self.nodes
-            .iter()
-            .find(|n| matches!(&n.op, Op::Model { slot, .. } if *slot == wanted))
-    }
-
-    /// The first node behind `id` that does what is `wanted`.
-    fn after(&self, id: u32, wanted: fn(&Op) -> bool) -> Option<&Node> {
-        self.nodes
-            .iter()
-            .find(|n| wanted(&n.op) && n.inputs.first() == Some(&id))
-    }
-
-    fn node(&self, id: u32) -> Option<&Node> {
-        self.nodes.iter().find(|n| n.id == id)
-    }
-
-    /// The nodes of a model: reading, repair, reduction.
-    fn chain(&self, slot: Slot) -> [Option<u32>; 3] {
-        let id = self.model(slot).map(|n| n.id);
-        let repair = id.and_then(|i| self.after(i, |o| matches!(o, Op::Repair { .. })));
-        let repair = repair.map(|n| n.id);
-        let last = repair.or(id);
-        let reduce = last.and_then(|i| self.after(i, |o| matches!(o, Op::Reduce { .. })));
-        [id, repair, reduce.map(|n| n.id)]
-    }
-
-    /// The last node of a model before its UV.
-    fn end(&self, slot: Slot) -> Option<u32> {
-        self.chain(slot).into_iter().flatten().last()
-    }
-
-    /// What is made from the Low-Poly: UV, levels, maps, materials, files.
-    fn made(&self) -> [Option<u32>; 5] {
-        let Some(end) = self.end(Slot::Low) else {
-            return [None; 5];
-        };
-        let of = |id: u32, wanted| self.after(id, wanted).map(|n| n.id);
-        let uv = of(end, |o| matches!(o, Op::Unwrap { .. }));
-        let last = uv.unwrap_or(end);
-        let levels = of(last, |o| matches!(o, Op::Levels { .. }));
-        let last = levels.unwrap_or(last);
-        let bake = of(last, |o| matches!(o, Op::Bake { .. }));
-        let last = bake.unwrap_or(last);
-        let material = of(last, |o| matches!(o, Op::Material { .. }));
-        let last = material.unwrap_or(last);
-        let export = of(last, |o| matches!(o, Op::Export { .. }));
-        [uv, levels, bake, material, export]
-    }
-
-    /// Joins what is made from the Low-Poly anew after a change.
-    fn join(&mut self, made: [Option<u32>; 5]) {
-        let [uv, levels, bake, material, export] = made;
-        let Some(mut last) = self.end(Slot::Low) else {
-            self.nodes.retain(|n| !made.contains(&Some(n.id)));
-            return;
-        };
-        let others = [Slot::High, Slot::Cage, Slot::Decals].map(|s| self.end(s));
-        for id in [uv, levels].into_iter().flatten() {
-            if let Some(node) = self.nodes.iter_mut().find(|n| n.id == id) {
-                node.inputs = vec![last];
-                last = id;
-            }
-        }
-        if let Some(node) = self.nodes.iter_mut().find(|n| Some(n.id) == bake) {
-            node.inputs = std::iter::once(last)
-                .chain(others.into_iter().flatten())
-                .collect();
-            last = node.id;
-        }
-        for id in [material, export].into_iter().flatten() {
-            if let Some(node) = self.nodes.iter_mut().find(|n| n.id == id) {
-                node.inputs = vec![last];
-                last = id;
-            }
-        }
-        self.sort();
-    }
-
-    /// The standard chain of a model.
-    pub fn source(&self, slot: Slot) -> Option<Source> {
-        let [id, repair, reduce] = self.chain(slot).map(|i| i.and_then(|i| self.node(i)));
-        let Op::Model {
-            path, more, frame, ..
-        } = &id?.op
-        else {
-            return None;
-        };
-        Some(Source {
-            path: path.clone(),
-            more: more.clone(),
-            frame: *frame,
-            repair: repair.and_then(|n| match n.op {
-                Op::Repair { what } => Some(what),
-                _ => None,
-            }),
-            reduce: reduce.and_then(|n| match n.op {
-                Op::Reduce { triangles } => Some(triangles),
-                _ => None,
-            }),
-        })
-    }
-
-    /// Changes the nodes of a model; a place keeps its nodes, so what takes
-    /// from them later stays joined.
-    pub fn set_source(&mut self, slot: Slot, source: Option<Source>) {
-        let made = self.made();
-        let [old, old_repair, old_reduce] = self.chain(slot);
-        let gone = |p: &mut Self, id: Option<u32>| p.nodes.retain(|n| Some(n.id) != id);
-        let Some(source) = source else {
-            for id in [old, old_repair, old_reduce] {
-                gone(self, id);
-            }
-            self.join(made);
-            return;
-        };
-        let op = Op::Model {
-            slot,
-            path: source.path,
-            more: source.more,
-            frame: source.frame,
-        };
-        let mut last = self.put(old, op, Vec::new());
-        match source.repair {
-            Some(what) => last = self.put(old_repair, Op::Repair { what }, vec![last]),
-            None => gone(self, old_repair),
-        }
-        match source.reduce {
-            Some(triangles) => {
-                self.put(old_reduce, Op::Reduce { triangles }, vec![last]);
-            }
-            None => gone(self, old_reduce),
-        }
-        self.join(made);
-    }
-
-    /// How the Low-Poly is unwrapped; None leaves it as it is.
-    pub fn uv(&self) -> Option<&Settings> {
-        match &self.node(self.made()[0]?)?.op {
-            Op::Unwrap { how } => Some(how),
-            _ => None,
+impl When {
+    pub fn holds(&self, value: f64) -> bool {
+        if self.below {
+            value < self.limit
+        } else {
+            value > self.limit
         }
     }
 
-    pub fn set_uv(&mut self, how: Option<Settings>) {
-        self.set_made(0, how.map(|how| Op::Unwrap { how }));
-    }
-
-    pub fn levels(&self) -> Option<&Levels> {
-        match &self.node(self.made()[1]?)?.op {
-            Op::Levels { what } => Some(what),
-            _ => None,
-        }
-    }
-
-    pub fn set_levels(&mut self, what: Option<Levels>) {
-        self.set_made(1, what.map(|what| Op::Levels { what }));
-    }
-
-    /// How the maps are baked.
-    pub fn bake(&self) -> Option<&Bake> {
-        match &self.node(self.made()[2]?)?.op {
-            Op::Bake { how } => Some(how),
-            _ => None,
-        }
-    }
-
-    pub fn set_bake(&mut self, how: Option<Bake>) {
-        self.set_made(2, how.map(|how| Op::Bake { how: Box::new(how) }));
-    }
-
-    /// The materials on the Low-Poly, the lowest first.
-    pub fn materials(&self) -> &[Worn] {
-        match self.made()[3].and_then(|id| self.node(id)).map(|n| &n.op) {
-            Some(Op::Material { layers, .. }) => layers,
-            _ => &[],
-        }
-    }
-
-    pub fn set_materials(&mut self, layers: Vec<Worn>) {
-        let textures = self.textures();
-        let op = (!layers.is_empty()).then_some(Op::Material { layers, textures });
-        self.set_made(3, op);
-    }
-
-    pub fn textures(&self) -> Textures {
-        match self.made()[3].and_then(|id| self.node(id)).map(|n| &n.op) {
-            Some(Op::Material { textures, .. }) => textures.clone(),
-            _ => Textures::default(),
-        }
-    }
-
-    pub fn set_textures(&mut self, how: Textures) {
-        let id = self.made()[3];
-        let node = self.nodes.iter_mut().find(|n| Some(n.id) == id);
-        if let Some(Op::Material { textures, .. }) = node.map(|n| &mut n.op) {
-            *textures = how;
-        }
-    }
-
-    pub fn export(&self) -> Option<&Export> {
-        match &self.node(self.made()[4]?)?.op {
-            Op::Export { how } => Some(how),
-            _ => None,
-        }
-    }
-
-    pub fn set_export(&mut self, how: Option<Export>) {
-        self.set_made(4, how.map(|how| Op::Export { how: Box::new(how) }));
-    }
-
-    fn set_made(&mut self, at: usize, op: Option<Op>) {
-        let Some(end) = self.end(Slot::Low) else {
-            return;
-        };
-        let mut made = self.made();
-        match op {
-            Some(op) => made[at] = Some(self.put(made[at], op, vec![end])),
-            None => {
-                let gone = made[at].take();
-                self.nodes.retain(|n| Some(n.id) != gone);
-            }
-        }
-        self.join(made);
-    }
-
-    /// Puts every node behind those it takes from.
-    fn sort(&mut self) {
-        let mut left = std::mem::take(&mut self.nodes);
-        while !left.is_empty() {
-            let ready = left
-                .iter()
-                .position(|n| !left.iter().any(|o| n.inputs.contains(&o.id)));
-            // A circle cannot come from the changes made here.
-            self.nodes.push(left.remove(ready.unwrap_or(0)));
-        }
-    }
-
-    fn put(&mut self, id: Option<u32>, op: Op, inputs: Vec<u32>) -> u32 {
-        if let Some(node) = self.nodes.iter_mut().find(|n| Some(n.id) == id) {
-            (node.op, node.inputs) = (op, inputs);
-            return node.id;
-        }
-        let used: BTreeSet<u32> = self.nodes.iter().map(|n| n.id).collect();
-        let id = (1..=u32::MAX).find(|i| !used.contains(i)).unwrap_or(0);
-        self.nodes.push(Node { id, op, inputs });
-        id
-    }
-
-    /// Whether the graph makes sense: a file may say anything.
-    fn check(&self) -> Result<(), String> {
-        let mut seen = BTreeSet::new();
-        let mut slots = BTreeSet::new();
-        for node in &self.nodes {
-            if !node.op.inputs().contains(&node.inputs.len()) {
-                return Err(format!("node {} has a wrong number of inputs", node.id));
-            }
-            // Nodes stand in the order they work in, so there are no loops.
-            if let Some(id) = node.inputs.iter().find(|id| !seen.contains(*id)) {
-                return Err(format!("node {} takes from {id}, not before it", node.id));
-            }
-            if !seen.insert(node.id) {
-                return Err(format!("node {} is there twice", node.id));
-            }
-            if let Op::Material { layers, .. } = &node.op {
-                layers.iter().try_for_each(Worn::check)?;
-            }
-            let sound = match &node.op {
-                Op::Material { layers, textures } => {
-                    (1..=Worn::MOST).contains(&layers.len()) && textures.is_sound()
-                }
-                Op::Unwrap { how } => how.is_sound(),
-                Op::Bake { how } => how.is_sound(),
-                Op::Levels { what } => what.is_sound(),
-                Op::Reduce { triangles } => *triangles > 0,
-                Op::Export { how } => how.is_sound(),
-                Op::Model { .. } | Op::Repair { .. } => true,
-            };
-            if !sound {
-                return Err(format!("node {} has senseless numbers", node.id));
-            }
-            if let Op::Model { slot, frame, .. } = &node.op {
-                if !slots.insert(*slot) {
-                    return Err(format!("{slot:?} is there twice"));
-                }
-                if frame.is_some_and(|f| !(f.unit.is_finite() && f.unit > 0.0)) {
-                    return Err("a unit is not a positive number".to_owned());
-                }
-            }
-        }
-        Ok(())
+    fn is_sound(&self) -> bool {
+        (0.0..=1e9).contains(&self.limit)
     }
 }
 

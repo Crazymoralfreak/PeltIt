@@ -12,9 +12,11 @@ use eframe::egui;
 use peltit_mesh::{Error, Finding, Format, Frame, Keep, Repair, Repaired, Scene, simplify};
 use peltit_project::{History, Slot, Source};
 use peltit_render::{Shading, Surface};
+pub use peltit_work::files::{file_name, is_network, slot_from_name};
+use peltit_work::source::{mend, read_all};
 
 use crate::bake::{Bake, Finished, Picture};
-use crate::dress::{self, Dress, Dressed};
+use crate::dress::{Dress, Dressed};
 use crate::export::{Export, Shipped};
 use crate::journal::{Event, Level};
 use crate::unwrap::{Unwrapped, Uv};
@@ -32,32 +34,6 @@ pub fn slot_key(slot: Slot) -> &'static str {
         Slot::Cage => "slot-cage",
         Slot::Decals => "slot-decals",
     }
-}
-
-/// Artists end the names of files with what they are.
-pub fn slot_from_name(path: &Path) -> Option<Slot> {
-    let name = path.file_stem()?.to_str()?.to_lowercase();
-    name.rsplit(|c: char| !c.is_alphanumeric())
-        .find_map(|word| match word {
-            "high" | "hp" | "hi" | "highpoly" => Some(Slot::High),
-            "low" | "lp" | "lo" | "lowpoly" => Some(Slot::Low),
-            "cage" => Some(Slot::Cage),
-            "decal" | "decals" => Some(Slot::Decals),
-            _ => None,
-        })
-}
-
-/// Whether opening `path` would call another computer.
-fn is_network(path: &Path) -> bool {
-    use std::path::{Component, Prefix};
-    let unc = path.components().next().is_some_and(|c| {
-        matches!(c, Component::Prefix(p) if matches!(
-            p.kind(),
-            Prefix::UNC(..) | Prefix::VerbatimUNC(..) | Prefix::DeviceNS(..)
-        ))
-    });
-    let text = path.to_string_lossy();
-    unc || text.starts_with("//") || text.starts_with("\\\\")
 }
 
 /// A model with all that is worked out from it once.
@@ -141,12 +117,6 @@ impl Model {
     }
 }
 
-pub fn file_name(path: &Path) -> String {
-    path.file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default()
-}
-
 /// A repaired model that waits for a yes.
 pub struct Proposal {
     pub slot: Slot,
@@ -185,7 +155,7 @@ pub enum News {
     Unwrapped(u64, Box<Result<Unwrapped, peltit_uv::Error>>),
     Baked(u64, Box<Result<Finished, peltit_bake::Error>>),
     Picture(Arc<Picture>),
-    Dressed(u64, Box<Result<Dressed, dress::Fault>>),
+    Dressed(u64, Box<Result<Dressed, peltit_work::dress::Fault>>),
     /// The folder of the maps, and how many files are in it now.
     MapsWritten(PathBuf, Result<usize, String>),
     Exported(Box<(Shipped, Result<(), String>)>),
@@ -341,9 +311,9 @@ impl Asset {
                 let material = self.view.shading == Shading::Material;
                 let dressed = material || self.view.shading == Shading::Skin || self.bake.level > 0;
                 let level = self.fitting().filter(|_| dressed);
-                let level = level.and_then(|d| d.levels.get(self.bake.level));
+                let level = level.and_then(|d| d.models.get(self.bake.level));
                 let worn = || self.dress.model(self.low()?).filter(|_| material);
-                level.map(|l| &l.model).or_else(worn).or_else(|| self.low())
+                level.or_else(worn).or_else(|| self.low())
             }
             _ => self.model(self.shown),
         }
@@ -706,39 +676,6 @@ impl Asset {
         let at = self.jobs.iter().position(|j| j.number == job)?;
         Some(self.jobs.remove(at))
     }
-}
-
-/// The model of the files of `source`, repaired if it asks for that.
-fn read_all(source: &Source, stop: &(dyn Fn() -> bool + Sync)) -> Result<Scene, Error> {
-    let mut scene = peltit_mesh::load(&source.path, source.frame, stop)?;
-    for file in &source.more {
-        // Only some formats leave the unit open.
-        let guess = Format::of(file).and_then(Format::guess);
-        let frame = guess.map(|g| source.frame.unwrap_or(g));
-        scene.append(peltit_mesh::load(file, frame, stop)?);
-    }
-    if let Some(what) = source.repair {
-        mend(&mut scene, what, stop)?;
-    }
-    Ok(scene)
-}
-
-/// Repairs every part of `scene`.
-fn mend(scene: &mut Scene, what: Repair, stop: &dyn Fn() -> bool) -> Result<Repaired, Error> {
-    let mut done = Repaired::default();
-    for part in &mut scene.parts {
-        if stop() {
-            return Err(Error::Cancelled);
-        }
-        let (mended, by) = peltit_mesh::repair(part, what);
-        *part = mended;
-        done.joined += by.joined;
-        done.removed += by.removed;
-        done.turned += by.turned;
-        done.normals += by.normals;
-    }
-    scene.parts.retain(|p| !p.triangles.is_empty());
-    Ok(done)
 }
 
 /// A fault of a reader must end its job, not leave it running forever.

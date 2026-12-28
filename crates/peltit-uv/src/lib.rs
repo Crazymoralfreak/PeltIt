@@ -539,6 +539,7 @@ fn place(
     if settings.packs() {
         let size = settings.size as f32;
         let mut order = pack::Order {
+            size: settings.size,
             padding: settings.padding as f32 / size,
             tiles: settings.tiles,
             rotate: settings.rotate,

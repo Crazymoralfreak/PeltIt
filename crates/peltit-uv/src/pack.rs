@@ -10,8 +10,10 @@ use rayon::prelude::*;
 use crate::topology::Island;
 use crate::{Error, Progress};
 
-/// Cells along the side of the grid.
+/// The most cells along the side of the grid.
 const FINE: usize = 1024;
+/// Finer cells gain no place on a map.
+const CELLS_IN_PIXEL: u32 = 4;
 const COARSE: usize = 256;
 
 /// Where an island goes: `uv = turn(source) * scale + shift`, in units of
@@ -30,6 +32,8 @@ pub struct Packed {
 }
 
 pub struct Order {
+    /// Side of the map in pixels.
+    pub size: u32,
     /// Between islands, as a share of the map.
     pub padding: f32,
     pub tiles: u32,
@@ -502,8 +506,9 @@ pub fn pack(
             Ok(out)
         }
     };
+    let fine = (order.size.saturating_mul(CELLS_IN_PIXEL) as usize).clamp(COARSE, FINE);
     if let Some(scale) = order.scale {
-        let places = attempt(&pieces, order, FINE, scale, &stop);
+        let places = attempt(&pieces, order, fine, scale, &stop);
         return answer(places.map(|p| finish(scale, p)));
     }
     let area: f64 = islands.iter().map(|i| f64::from(i.uv_area())).sum();
@@ -519,8 +524,8 @@ pub fn pack(
     let ceiling = (f64::from(order.tiles.max(1)) / area).sqrt() as f32;
     let mut best: Option<(f32, Vec<Place>)> = None;
     let (mut low, mut high) = (0.0f32, ceiling.min(1.0 / longest * 1.42));
-    for (round, side) in [COARSE, COARSE, FINE, FINE].into_iter().enumerate() {
-        if side == FINE && round == 2 {
+    for (round, side) in [COARSE, COARSE, fine, fine].into_iter().enumerate() {
+        if round == 2 {
             // The fine grid wastes less than the coarse one.
             best = None;
             (low, high) = (low * 0.97, (low * 1.2).min(ceiling));
@@ -569,7 +574,7 @@ pub fn pack(
     let mut scale = low.max(ceiling / 200.0);
     while best.is_none() && scale > ceiling * 1e-5 {
         scale *= 0.7;
-        best = attempt(&pieces, order, FINE, scale, &stop).map(|p| (scale, p));
+        best = attempt(&pieces, order, fine, scale, &stop).map(|p| (scale, p));
         if stopped.load(std::sync::atomic::Ordering::Relaxed) {
             return Err(Error::Cancelled);
         }

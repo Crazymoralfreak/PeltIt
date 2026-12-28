@@ -821,11 +821,7 @@ fn a_low_poly_and_its_levels_come_from_the_high_poly() {
     w.step();
     wait(&mut w);
     let done = w.state().asset.fitting().unwrap().clone();
-    let sizes: Vec<usize> = done
-        .levels
-        .iter()
-        .map(|l| l.model.scene.triangles())
-        .collect();
+    let sizes: Vec<usize> = done.levels.iter().map(|l| l.scene.triangles()).collect();
     assert!(sizes[0] > sizes[1] && sizes[1] > sizes[2], "{sizes:?}");
     assert!(done.levels.iter().all(|l| l.baked.is_some()));
     let out = bake::files(&done, dir.path(), "ball");

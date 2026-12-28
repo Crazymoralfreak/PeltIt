@@ -5,15 +5,15 @@
 //! until the new ones are ready.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use eframe::egui;
-use peltit_bake::{Baked, Baker, Error, From, Input, Key, Map, Match, Paint, Reach, Settings};
-use peltit_mesh::{Keep, Scene, simplify};
+use peltit_bake::{Baker, Error, From, Input, Key, Map, Match, Paint, Reach, Settings};
 use peltit_project::{Levels, Slot};
 use peltit_render::{Coat, Shading, Skin};
-use peltit_texture::Image;
+use peltit_work::bake::{self as work, Set};
+pub use peltit_work::files::{asset_name, files, own_file, write};
 
 use crate::asset::{Ask, Asset, Model, News, file_name};
 use crate::brush::Brush;
@@ -36,20 +36,11 @@ pub struct Thumb {
     pub pixels: Vec<u8>,
 }
 
-/// The Low-Poly or a simpler copy of it.
-pub struct Level {
-    /// The part of the triangles that was asked for.
-    share: f32,
-    /// None: it uses the maps of the first level.
-    pub baked: Option<Baked>,
-    /// With the tangents of its maps.
-    pub model: Model,
-}
-
-/// The maps of all levels.
+/// The maps of all levels, with what the window shows of them.
 pub struct Finished {
-    /// Counts the bakes of this run.
-    pub stamp: u64,
+    pub set: Arc<Set>,
+    /// The levels with the tangents of their maps.
+    pub models: Vec<Model>,
     pub draft: bool,
     /// The settings of the project it answers.
     wanted: (Settings, Option<Levels>),
@@ -57,36 +48,14 @@ pub struct Finished {
     base: u64,
     low: u64,
     others: [Option<u64>; 3],
-    pub levels: Vec<Level>,
     pub thumbs: Vec<Thumb>,
 }
 
-impl Finished {
-    /// The maps that level `i` uses.
-    pub fn baked(&self, i: usize) -> Option<&Baked> {
-        let own = self.levels.get(i).and_then(|l| l.baked.as_ref());
-        own.or_else(|| self.levels.first()?.baked.as_ref())
-    }
+impl std::ops::Deref for Finished {
+    type Target = Set;
 
-    /// The place of the level whose maps level `i` uses.
-    pub fn owner(&self, i: usize) -> usize {
-        let own = self.levels.get(i).is_some_and(|l| l.baked.is_some());
-        if own { i } else { 0 }
-    }
-
-    /// The mesh of a level, with a map in its vertex colours if the settings
-    /// want that.
-    pub(crate) fn scene(&self, i: usize) -> Option<Scene> {
-        let level = self.levels.get(i)?;
-        let baked = self.baked(i)?;
-        Some(match baked.settings.vertex {
-            Some(map) => {
-                let mut own = baked.clone();
-                own.input.low = Arc::clone(&level.model.scene);
-                own.painted(map)
-            }
-            None => (*level.model.scene).clone(),
-        })
+    fn deref(&self) -> &Set {
+        &self.set
     }
 }
 
@@ -102,21 +71,6 @@ pub struct Order {
     others: [Option<u64>; 3],
 }
 
-impl Order {
-    /// An order for a model of its own, outside of the project.
-    pub fn alone(low: Model, input: Input, settings: Settings, levels: Option<Levels>) -> Self {
-        Self {
-            base: low.number,
-            low,
-            input,
-            settings,
-            levels,
-            draft: false,
-            others: [None; 3],
-        }
-    }
-}
-
 /// Bakes the maps of all levels.
 pub fn make(
     order: Order,
@@ -124,74 +78,29 @@ pub fn make(
     last: Option<&Finished>,
     progress: peltit_bake::Progress<'_>,
 ) -> Result<Finished, Error> {
-    static STAMP: AtomicU64 = AtomicU64::new(1);
-    let wanted = (order.settings.clone(), order.levels.clone());
-    let quick = |s: &Settings| if order.draft { s.draft() } else { s.clone() };
-    let settings = quick(&order.settings);
-    let shares: Vec<f32> = match &order.levels {
-        // The draft is there to look at the cage and the seams.
-        Some(l) if !order.draft => l.shares.clone(),
-        _ => Vec::new(),
+    // The draft is there to look at the cage and the seams.
+    let levels = order.levels.as_ref().filter(|_| !order.draft);
+    let settings = if order.draft {
+        order.settings.draft()
+    } else {
+        order.settings.clone()
     };
-    let own = order.levels.as_ref().is_some_and(|l| l.bake);
-    let count = if own { shares.len() + 1 } else { 1 } as f32;
-    let first = last.and_then(|l| l.levels.first()?.baked.as_ref());
-    let baked = baker.bake(&order.input, &settings, first, &|x| progress(x / count))?;
-    let dressed = order.low.dressed(Arc::clone(&order.low.scene));
-    let mut levels = vec![Level {
-        share: 1.0,
-        baked: Some(baked),
-        model: dressed,
-    }];
-    let whole = order.low.scene.triangles() as f32;
-    for (i, share) in shares.into_iter().enumerate() {
-        // The same mesh again, so its maps can be used again too.
-        let old = last
-            .filter(|l| l.low == order.low.number)
-            .and_then(|l| l.levels.iter().skip(1).find(|l| l.share == share));
-        let model = match old {
-            Some(old) => old.model.clone(),
-            None => {
-                let target = (whole * share).round() as usize;
-                let scene = simplify(&order.low.scene, target, Keep::Surface);
-                order.low.dressed(Arc::new(scene))
-            }
-        };
-        let baked = if own {
-            let input = Input {
-                low: Arc::clone(&model.scene),
-                old: None,
-                cage: None,
-                ..order.input.clone()
-            };
-            let mut settings = settings.clone();
-            // These know the triangles of the first level only; the UV is
-            // the same, so its textures fit.
-            settings.transfers.retain(|t| t.from == From::High);
-            settings.paint = Paint::default();
-            let before = (i + 1) as f32;
-            let step = |x| progress((before + x) / count);
-            let last = old.and_then(|o| o.baked.as_ref());
-            Some(baker.bake(&input, &settings, last, &step)?)
-        } else if progress(1.0) {
-            None
-        } else {
-            return Err(Error::Cancelled);
-        };
-        levels.push(Level {
-            share,
-            baked,
-            model,
-        });
-    }
+    let old = last.map(|l| &*l.set);
+    let set = work::make(&order.input, &settings, levels, old, baker, progress)?;
+    let models = set.levels.iter().map(|level| {
+        let same = |m: &&Model| Arc::ptr_eq(&m.scene, &level.scene);
+        let old = last.and_then(|l| l.models.iter().find(same));
+        old.cloned()
+            .unwrap_or_else(|| order.low.dressed(Arc::clone(&level.scene)))
+    });
     let mut done = Finished {
-        stamp: STAMP.fetch_add(1, Ordering::Relaxed),
+        models: models.collect(),
+        set: Arc::new(set),
         draft: order.draft,
-        wanted,
+        wanted: (order.settings, order.levels),
         base: order.base,
         low: order.low.number,
         others: order.others,
-        levels,
         thumbs: Vec::new(),
     };
     done.thumbs = thumbs(&done);
@@ -795,115 +704,10 @@ impl Asset {
     }
 }
 
-/// `sword` of `sword_low.fbx`.
-pub fn asset_name(path: &Path) -> String {
-    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-    let end = stem.rfind(|c: char| !c.is_alphanumeric());
-    match end {
-        Some(at)
-            if at > 0 && crate::asset::slot_from_name(Path::new(&stem[at + 1..])).is_some() =>
-        {
-            stem[..at].to_owned()
-        }
-        _ => stem.into_owned(),
-    }
-}
-
 /// A fault must end the job, not leave it running forever.
 pub fn guarded<T>(work: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
         .unwrap_or_else(|_| Err(Error::Gpu("internal error".to_owned())))
-}
-
-/// What goes into a file.
-pub enum Content {
-    /// The image, and whether it is written with 16 bits.
-    Image(Arc<Image>, bool),
-    /// The mesh of a level.
-    Mesh(usize),
-}
-
-/// The files of a bake in `folder`.
-pub fn files(done: &Finished, folder: &Path, name: &str) -> Vec<(PathBuf, Content)> {
-    let mut out = Vec::new();
-    let many = done.levels.len() > 1;
-    for (i, level) in done.levels.iter().enumerate() {
-        let level_name = if i == 0 {
-            name.to_owned()
-        } else {
-            format!("{name}_LOD{i}")
-        };
-        if let Some(baked) = &level.baked {
-            let mut used: Vec<String> = Vec::new();
-            let keys = baked.tiles.first().map(|t| t.maps.iter().map(|m| &m.0));
-            for key in keys.into_iter().flatten() {
-                // Two images may have the same name in other folders.
-                let plain = key.name();
-                let mut own = plain.clone();
-                let mut n = 2;
-                while used.iter().any(|u| u.eq_ignore_ascii_case(&own)) {
-                    own = format!("{plain}_{n}");
-                    n += 1;
-                }
-                used.push(own.clone());
-                for tile in &baked.tiles {
-                    let Some(image) = tile.map(key) else { continue };
-                    let end = if baked.tiles.len() > 1 || tile.number > 0 {
-                        format!(".{}", 1001 + tile.number)
-                    } else {
-                        String::new()
-                    };
-                    let file = folder.join(format!("{level_name}_{own}{end}.png"));
-                    out.push((file, Content::Image(Arc::clone(image), key.is_deep())));
-                }
-            }
-        }
-        let colours = level
-            .baked
-            .as_ref()
-            .is_some_and(|b| b.settings.vertex.is_some());
-        if many || colours {
-            let end = if many {
-                format!("_LOD{i}")
-            } else {
-                String::new()
-            };
-            out.push((folder.join(format!("{name}{end}.glb")), Content::Mesh(i)));
-        }
-    }
-    out
-}
-
-/// Writes the files of a bake; each is whole or not there.
-pub fn write(done: &Finished, files: &[(PathBuf, Content)]) -> Result<(), String> {
-    let fault = |file: &Path, reason: String| format!("{}: {reason}", file_name(file));
-    for (file, content) in files {
-        match content {
-            Content::Image(image, deep) => image
-                .write_png(file, *deep)
-                .map_err(|e| fault(file, e.to_string()))?,
-            Content::Mesh(level) => {
-                if let Some(scene) = done.scene(*level) {
-                    peltit_mesh::write::save(file, &scene)
-                        .map_err(|e| fault(file, e.to_string()))?;
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
-fn real(file: &Path) -> PathBuf {
-    file.canonicalize().unwrap_or_else(|_| file.to_owned())
-}
-
-/// The first of `files` that is one of `read`.
-pub fn own_file<'a>(
-    mut files: impl Iterator<Item = &'a PathBuf>,
-    read: &[PathBuf],
-) -> Option<&'a PathBuf> {
-    let read: Vec<PathBuf> = read.iter().map(|f| real(f)).collect();
-    files.find(|f| read.contains(&real(f)))
 }
 
 impl PeltItApp {

@@ -672,9 +672,9 @@ pub fn levels(ui: &mut Ui, asset: &mut Asset, tr: &Localizer) {
                 if let Some(v) = number(ui, &name, now, 0.1..=100.0, 1) {
                     *share = (v / 100.0) as f32;
                 }
-                let made = made.as_ref().and_then(|d| d.levels.get(i + 1));
+                let made = made.as_ref().and_then(|d| d.models.get(i + 1));
                 let about = (whole as f32 * *share) as usize;
-                let real = made.map_or(about, |l| l.model.scene.triangles());
+                let real = made.map_or(about, |l| l.scene.triangles());
                 let args = [("count", &*grouped(real))];
                 controls::hint(ui, &tr.tr_args("levels-percent", &args));
                 if i > 0 && i + 1 == count {

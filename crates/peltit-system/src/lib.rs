@@ -9,6 +9,10 @@
 //! - Linux: GNOME `gsettings` (`accent-color`, `high-contrast`); other
 //!   desktops report nothing and the program keeps its own choice.
 
+mod console;
+
+pub use console::attach_console;
+
 /// An sRGB colour without alpha.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rgb(pub u8, pub u8, pub u8);

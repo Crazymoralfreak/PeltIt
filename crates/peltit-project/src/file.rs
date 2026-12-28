@@ -42,7 +42,15 @@ pub struct Loaded {
 }
 
 /// Rewrites the paths of the models and images.
-fn repath(project: &mut Project, change: impl Fn(&Path) -> PathBuf) {
+pub(crate) fn repath(project: &mut Project, change: impl Fn(&Path) -> PathBuf) {
+    // An empty path stands for a model that is not chosen yet.
+    let change = |p: &Path| {
+        if p.as_os_str().is_empty() {
+            PathBuf::new()
+        } else {
+            change(p)
+        }
+    };
     for node in &mut project.nodes {
         match &mut node.op {
             Op::Model { path, more, .. } => {
@@ -72,6 +80,10 @@ fn repath(project: &mut Project, change: impl Fn(&Path) -> PathBuf) {
                     }
                 }
             }
+            Op::Maps {
+                folder: Some(folder),
+            }
+            | Op::Files { folder, .. } => *folder = change(folder),
             _ => {}
         }
     }
@@ -160,12 +172,17 @@ pub fn save(path: &Path, project: &Project, home: Option<&Path>) -> Result<(), E
     // A copy for a crash is read elsewhere, so its paths are whole.
     let folder = path.parent().filter(|_| home.is_none());
     let bytes = write(project, folder, home)?;
+    Ok(replace(path, &bytes)?)
+}
+
+/// Writes a file as a whole or leaves it as it was.
+pub(crate) fn replace(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let mut temporary = path.as_os_str().to_owned();
     temporary.push(".tmp");
     let temporary = PathBuf::from(temporary);
     let done = (|| {
         let mut file = fs::File::create(&temporary)?;
-        file.write_all(&bytes)?;
+        file.write_all(bytes)?;
         // On the disk before the old one goes: power may fail in between.
         file.sync_all()?;
         drop(file);
@@ -174,5 +191,5 @@ pub fn save(path: &Path, project: &Project, home: Option<&Path>) -> Result<(), E
     if done.is_err() {
         let _ = fs::remove_file(&temporary);
     }
-    Ok(done?)
+    done
 }

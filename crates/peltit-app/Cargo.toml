@@ -39,6 +39,7 @@ peltit-texture = { path = "../peltit-texture" }
 peltit-update = { path = "../peltit-update" }
 peltit-ui-kit = { path = "../peltit-ui-kit" }
 peltit-uv = { path = "../peltit-uv" }
+peltit-work = { path = "../peltit-work" }
 pollster = "1.0.3"
 rayon = "1.12.0"
 rfd = "0.18.0"

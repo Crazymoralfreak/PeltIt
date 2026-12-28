@@ -17,7 +17,8 @@ use peltit_ui_kit::controls::{self, Button, DialogAnswer, Kind};
 
 use crate::PeltItApp;
 use crate::asset::{Ask, Model, News, file_name};
-use crate::bake::{Order, asset_name, files, guarded, lock, make, own_file, write};
+use crate::bake::{asset_name, files, guarded, lock, own_file, write};
+use peltit_work::bake::make;
 
 /// How it goes for a file.
 #[derive(Clone, Debug, PartialEq)]
@@ -157,9 +158,18 @@ fn one(
         decals: common.decals.clone(),
         tiles,
     };
-    let order = Order::alone(low, input, common.settings.clone(), common.levels.clone());
     let step = |x: f32| progress(0.2 + x * 0.7);
-    let done = guarded(|| make(order, &mut lock(baker), None, &step));
+    let done = guarded(|| {
+        let levels = common.levels.as_ref();
+        make(
+            &input,
+            &common.settings,
+            levels,
+            None,
+            &mut lock(baker),
+            &step,
+        )
+    });
     let done = done.map_err(|e| match e {
         Error::Cancelled => other(String::new()),
         e => Fault::Bake(e.to_string()),

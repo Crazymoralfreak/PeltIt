@@ -3,43 +3,32 @@
 //! The way into an engine: which files go out, what is wrong with the asset
 //! before that, and the writing itself, aside from the window.
 
-use std::collections::HashMap;
-use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 use eframe::egui;
 use peltit_bake::{Key, Map};
-use peltit_engines::{Content, Engine, MeshFile, Output, Planned, Preset, Request, Set};
-use peltit_graph::{Baked, Channel, ImageKind, Maps};
+use peltit_engines::{Content, Engine, MeshFile, Output, Preset};
+use peltit_graph::{Channel, ImageKind};
 use peltit_i18n::{Language, Localizer};
 use peltit_material::{Role, guess};
-use peltit_mesh::{Repair, Scene};
+use peltit_mesh::Repair;
 use peltit_project::{Export as How, Project, Slot, Worn};
-use peltit_texture::{Holds, Image, normals};
 use peltit_uv::{Cut, Layout, Settings as Uv};
+use peltit_work::ship::{Goods, Marks, Shipment, gap};
 
 use crate::PeltItApp;
 use crate::asset::{Asset, News, file_name};
-use crate::bake::{Finished, Overwrite, What, own_file};
-use crate::dress::{Fault, Order, Workshop, bare, count, prepared, tiles};
+use crate::bake::{Overwrite, What, own_file};
+use crate::dress::{bare, tiles};
 use crate::journal::{Event, Level as Weight};
 
 /// The side of the textures when nothing says it.
 const USUAL: u32 = 2048;
 /// How long the asset must rest before it is written anew by itself.
 const REST: Duration = Duration::from_millis(700);
-
-/// A file this run wrote: what was in it, and when.
-#[derive(Clone, Debug, PartialEq)]
-struct Mark {
-    hash: u64,
-    at: Option<SystemTime>,
-}
-
-type Marks = HashMap<PathBuf, Mark>;
 
 /// All that the files are made of.
 #[derive(Clone, PartialEq)]
@@ -80,262 +69,12 @@ pub struct Export {
     seen: Option<Seen>,
 }
 
-/// One set of textures: a level, its mesh, and what there is for it.
-struct Ready {
-    set: Set,
-    scene: Arc<Scene>,
-    order: Option<Order>,
-}
-
 /// The findings and files, and what they were worked out from.
 struct Seen {
     of: (Project, Option<u64>, bool, bool, Language),
     stamp: Option<u64>,
     findings: Arc<Vec<Finding>>,
     files: Arc<Vec<PathBuf>>,
-}
-
-struct Shipment {
-    planned: Vec<Planned>,
-    ready: Vec<Ready>,
-    meshes: Vec<Arc<Scene>>,
-    /// The name of a material for a mesh that has none.
-    name: String,
-    bake: Option<Arc<Finished>>,
-    state: State,
-    folder: PathBuf,
-    /// Tells the meshes of one export from those of the next.
-    shape: u64,
-}
-
-/// What a file holds, so it is written only when that changed.
-fn hash(of: impl Hash) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    of.hash(&mut hasher);
-    hasher.finish()
-}
-
-fn time_of(file: &Path) -> Option<SystemTime> {
-    std::fs::metadata(file).ok()?.modified().ok()
-}
-
-impl Mark {
-    /// Whether the file is still as it was written.
-    fn holds(&self, file: &Path) -> bool {
-        self.at.is_some() && self.at == time_of(file)
-    }
-}
-
-/// The channel that a brought texture is for.
-fn channel_of(path: &Path) -> Option<Channel> {
-    let stem = path.file_stem()?.to_string_lossy();
-    match guess(&stem).1 {
-        Role::BaseColor => Some(Channel::BaseColor),
-        Role::Metallic => Some(Channel::Metallic),
-        Role::Roughness => Some(Channel::Roughness),
-        Role::Height => Some(Channel::Height),
-        Role::Emissive => Some(Channel::Emissive),
-        _ => None,
-    }
-}
-
-/// The maps of a tile without materials: what was baked and brought along.
-fn bare_maps(done: &Finished, level: usize, tile: u32) -> Maps {
-    let mut maps = Maps::new();
-    for (kind, (_, image)) in prepared(done, level, tile) {
-        match kind {
-            Baked::Ao => maps.insert(Channel::Ao, image),
-            Baked::Normal => maps.insert(Channel::Normal, image),
-            _ => None,
-        };
-    }
-    let baked = done.baked(level);
-    let tile = baked.and_then(|b| b.tiles.iter().find(|t| t.number == tile));
-    for (key, image) in tile.iter().flat_map(|t| &t.maps) {
-        if let Key::Transfer(t) = key
-            && let Some(channel) = channel_of(&t.path)
-        {
-            maps.entry(channel).or_insert_with(|| Arc::clone(image));
-        }
-    }
-    maps
-}
-
-/// The mesh with a name for the material of every triangle: a material that
-/// is given to it inside of an engine needs a place.
-fn with_slots(scene: &Arc<Scene>, name: &str) -> Arc<Scene> {
-    let whole = |p: &peltit_mesh::Part| p.materials.len() == p.triangles.len();
-    if !scene.materials.is_empty() && scene.parts.iter().all(whole) {
-        return Arc::clone(scene);
-    }
-    let mut out = Scene::clone(scene);
-    let place = out.materials.len() as u32;
-    out.materials.push(name.to_owned());
-    for part in out.parts.iter_mut().filter(|p| !whole(p)) {
-        part.materials.resize(part.triangles.len(), place);
-    }
-    Arc::new(out)
-}
-
-/// The image of one of the files.
-fn picture(output: &Output, maps: &Maps, preset: &Preset) -> Result<(Image, Holds, bool), String> {
-    let Some(channel) = output.map else {
-        let image = output.scheme().pack(maps).map_err(|e| e.to_string())?;
-        return Ok((image, Holds::Data, false));
-    };
-    let image = maps.get(&channel).ok_or("a map is missing")?;
-    Ok(match channel {
-        Channel::Normal => {
-            let image = if preset.flip_y {
-                normals::flipped(image)
-            } else {
-                Image::clone(image)
-            };
-            (image, Holds::Normal, preset.deep)
-        }
-        Channel::BaseColor | Channel::Emissive if output.linear => {
-            let image = if preset.file == peltit_texture::File::Exr {
-                // It makes light of colours by itself.
-                return Ok((Image::clone(image), Holds::Color, false));
-            } else {
-                image.linear()
-            };
-            (image, Holds::Light, true)
-        }
-        Channel::BaseColor | Channel::Emissive => (Image::clone(image), Holds::Color, false),
-        Channel::Height => (Image::clone(image), Holds::Data, preset.deep),
-        _ => (Image::clone(image), Holds::Data, false),
-    })
-}
-
-struct Writer<'a> {
-    order: &'a Shipment,
-    marks: Marks,
-    written: usize,
-}
-
-impl Writer<'_> {
-    /// Writes a file unless the same is there already.
-    fn put(
-        &mut self,
-        planned: &Planned,
-        hash: u64,
-        write: impl FnOnce(&Path) -> Result<(), String>,
-    ) -> Result<(), String> {
-        let file = self.order.folder.join(&planned.path);
-        let same = |m: &Mark| m.hash == hash && m.holds(&file);
-        if self.marks.get(&file).is_some_and(same) {
-            return Ok(());
-        }
-        let fault = |reason: String| format!("{}: {reason}", file_name(&file));
-        if let Some(folder) = file.parent() {
-            std::fs::create_dir_all(folder).map_err(|e| fault(e.to_string()))?;
-        }
-        write(&file).map_err(fault)?;
-        let at = time_of(&file);
-        self.marks.insert(file, Mark { hash, at });
-        self.written += 1;
-        Ok(())
-    }
-
-    fn textures(&mut self, number: usize, tile: u32, maps: &Maps) -> Result<(), String> {
-        let preset = &self.order.state.how.preset;
-        for planned in &self.order.planned {
-            let Content::Texture {
-                set,
-                tile: own,
-                output,
-            } = &planned.content
-            else {
-                continue;
-            };
-            if (*set, *own) != (number, tile) {
-                continue;
-            }
-            let Some(output) = preset.textures.get(*output) else {
-                continue;
-            };
-            let (image, holds, deep) = picture(output, maps, preset)?;
-            let hash = hash((
-                &image.data,
-                (image.width, image.channels),
-                (preset.file.extension(), holds as u8, deep),
-            ));
-            self.put(planned, hash, |file| {
-                let done = image.write(file, preset.file, holds, deep);
-                done.map_err(|e| e.to_string())
-            })?;
-        }
-        Ok(())
-    }
-
-    fn all(&mut self, go_on: &dyn Fn() -> bool) -> Result<(), String> {
-        let stopped = || Err(String::new());
-        for (i, ready) in self.order.ready.iter().enumerate() {
-            let bake = self.order.bake.as_deref();
-            if let Some(order) = &ready.order {
-                let mut reason = None;
-                let mut shop = Workshop::default();
-                let mut take = |tile, maps: Maps| {
-                    self.textures(i, tile, &maps).map_err(|e| {
-                        reason = Some(e);
-                        Fault::Internal
-                    })
-                };
-                let done = count(order, &ready.scene, bake, &mut shop, go_on, &mut take);
-                match (done, reason) {
-                    _ if !go_on() => return stopped(),
-                    (_, Some(reason)) => return Err(reason),
-                    (Err(Fault::Layer(t)), _) => return Err(t.failure.to_string()),
-                    (Err(Fault::Internal), _) => return Err("internal error".to_owned()),
-                    (Ok(()), None) => {}
-                }
-            } else if let Some(bake) = bake {
-                for tile in &ready.set.tiles {
-                    if !go_on() {
-                        return stopped();
-                    }
-                    self.textures(i, *tile, &bare_maps(bake, ready.set.level, *tile))?;
-                }
-            }
-        }
-        for planned in &self.order.planned {
-            if !go_on() {
-                return stopped();
-            }
-            match &planned.content {
-                Content::Texture { .. } => {}
-                Content::Mesh { level, extra } => {
-                    let Some(scene) = self.order.meshes.get(*level) else {
-                        continue;
-                    };
-                    let bake = self.order.bake.as_ref();
-                    // With a map in the colours of its points, if wished.
-                    let dressed = |b: &Arc<Finished>| {
-                        let painted = b.baked(*level)?.settings.vertex.is_some();
-                        painted.then(|| b.scene(*level)).flatten().map(Arc::new)
-                    };
-                    let name = self.order.name.clone();
-                    let scene =
-                        || with_slots(&bake.and_then(dressed).unwrap_or(Arc::clone(scene)), &name);
-                    let hash = hash((self.order.shape, format!("{extra:?}")));
-                    self.put(planned, hash, |file| {
-                        peltit_mesh::write::save_with(file, &scene(), extra)
-                            .map_err(|e| e.to_string())
-                    })?;
-                }
-                Content::Text(text) => self.put(planned, hash(text), |file| {
-                    peltit_texture::write_bytes(file, text.as_bytes()).map_err(|e| e.to_string())
-                })?,
-            }
-        }
-        Ok(())
-    }
-}
-
-/// The pixels between two islands that keep seams away in the small copies.
-fn gap(size: u32) -> u32 {
-    (size / 256).max(2)
 }
 
 /// How bad a finding is.
@@ -439,89 +178,20 @@ impl Asset {
     }
 
     /// The files and all they need; None while there is no Low-Poly.
-    fn shipment(&self) -> Option<Shipment> {
+    fn shipment(&self) -> Option<(Shipment, State)> {
         let state = self.export_state()?;
         let low = self.low()?;
-        let bake = self.fitting().cloned();
-        let name = self.export_name(&state.how);
-        let has_uv = low.scene.parts.iter().any(|p| !p.uvs.is_empty());
-        let levels = bake.as_ref().map_or(1, |b| b.levels.len());
-        let mut ready = Vec::new();
-        let mut meshes = Vec::new();
-        for level in 0..levels {
-            let scene = match &bake {
-                Some(b) => Arc::clone(&b.levels.get(level)?.model.scene),
-                None => Arc::clone(&low.scene),
-            };
-            let own = bake.as_ref().is_none_or(|b| b.owner(level) == level);
-            if own && has_uv {
-                ready.extend(self.set_of(&state, level, &scene, bake.as_deref()));
-            }
-            meshes.push(scene);
-        }
-        let sets: Vec<Set> = ready.iter().map(|r| r.set.clone()).collect();
-        let mut slots = low.scene.materials.clone();
-        let whole = |p: &peltit_mesh::Part| p.materials.len() == p.triangles.len();
-        if slots.is_empty() || !low.scene.parts.iter().all(whole) {
-            slots.push(name.clone());
-        }
-        let planned = peltit_engines::plan(&Request {
-            preset: &state.how.preset,
-            name: &name,
-            sets: &sets,
-            levels: meshes.len(),
-            slots: &slots,
-        });
-        Some(Shipment {
-            planned,
-            ready,
-            meshes,
-            shape: hash((state.low, state.bake)),
-            name,
-            folder: state.how.folder.clone().unwrap_or_default(),
-            bake,
-            state,
-        })
-    }
-
-    fn set_of(
-        &self,
-        state: &State,
-        level: usize,
-        scene: &Arc<Scene>,
-        bake: Option<&Finished>,
-    ) -> Option<Ready> {
-        let mut tiles = tiles(scene);
-        let worn: Vec<&Worn> = state.layers.iter().filter(|l| !l.hidden).collect();
-        let order = (!worn.is_empty()).then(|| Order {
+        let goods = Goods {
+            low: Arc::clone(&low.scene),
+            number: state.low,
+            bake: self.fitting().map(|b| Arc::clone(&b.set)),
+            simpler: Vec::new(),
             layers: state.layers.clone(),
-            low: state.low,
-            bake: state.bake.map(|b| (b, level)),
             size: state.size,
-        });
-        let channels = if order.is_some() {
-            let used = |c: &Channel| match c {
-                Channel::Height | Channel::Emissive => {
-                    worn.iter().any(|l| l.graph.output(*c).is_some())
-                }
-                _ => true,
-            };
-            Channel::ALL.into_iter().filter(used).collect()
-        } else {
-            let baked = bake?.baked(level)?;
-            tiles.retain(|t| baked.tiles.iter().any(|b| b.number == *t));
-            let maps = bare_maps(bake?, level, *tiles.first()?);
-            maps.keys().copied().collect()
+            name: self.export_name(&state.how),
+            how: state.how.clone(),
         };
-        Some(Ready {
-            set: Set {
-                level,
-                tiles,
-                channels,
-            },
-            scene: Arc::clone(scene),
-            order,
-        })
+        Some((Shipment::new(goods), state))
     }
 
     /// The findings and the files of now. They are worked out once for each
@@ -543,7 +213,7 @@ impl Asset {
             return (Arc::clone(&seen.findings), Arc::clone(&seen.files));
         }
         let findings = Arc::new(self.findings(&self.export_how(), tr));
-        let planned = self.shipment().map(|s| s.planned).unwrap_or_default();
+        let planned = self.shipment().map(|s| s.0.planned).unwrap_or_default();
         let files: Arc<Vec<PathBuf>> = Arc::new(planned.into_iter().map(|p| p.path).collect());
         self.export.seen = Some(Seen {
             of,
@@ -688,7 +358,7 @@ impl Asset {
             );
         }
 
-        if let Some(all) = self.shipment() {
+        if let Some((all, state)) = self.shipment() {
             let textures = all.planned.iter().filter_map(|p| match p.content {
                 Content::Texture { output, .. } => how.preset.textures.get(output),
                 _ => None,
@@ -702,14 +372,14 @@ impl Asset {
                 )
             };
             let halves: Vec<u64> = textures.map(|o| if grey(o) { 1 } else { 2 }).collect();
-            let side = u64::from(all.state.size);
+            let side = u64::from(state.size);
             let bytes = halves.iter().sum::<u64>() * side * side * 2 / 3;
             let mb = bytes.div_ceil(1 << 20);
             let detail = tr.tr_args(
                 "export-memory-hint",
                 &[
                     ("count", &halves.len().to_string()),
-                    ("size", &all.state.size.to_string()),
+                    ("size", &state.size.to_string()),
                 ],
             );
             let grade = if mb > 512 {
@@ -955,18 +625,14 @@ impl PeltItApp {
         if asset.export.job.is_some() {
             return;
         }
-        let Some(order) = asset.shipment().filter(|o| !o.planned.is_empty()) else {
+        let Some((order, state)) = asset.shipment().filter(|o| !o.0.planned.is_empty()) else {
             return;
         };
         if order.folder.as_os_str().is_empty() {
             asset.ask = Some(crate::asset::Ask::AssetFolder);
             return;
         }
-        let files: Vec<PathBuf> = order
-            .planned
-            .iter()
-            .map(|p| order.folder.join(&p.path))
-            .collect();
+        let files = order.files();
         if let Some(own) = own_file(files.iter(), &asset.read_files()) {
             let file = file_name(own);
             let text = self.tr.tr_args("bake-write-own", &[("file", &file)]);
@@ -974,9 +640,7 @@ impl PeltItApp {
             self.say(Weight::Error, text);
             return;
         }
-        let marks = &asset.export.marks;
-        let foreign = |f: &&PathBuf| f.exists() && !marks.get(*f).is_some_and(|m| m.holds(f));
-        let foreign = files.iter().filter(foreign).count();
+        let foreign = order.foreign(&asset.export.marks).len();
         if foreign > 0 && !sure {
             asset.bake.overwrite = Some(Overwrite {
                 folder: order.folder,
@@ -987,25 +651,19 @@ impl PeltItApp {
         }
         let cancelled = Arc::new(AtomicBool::new(false));
         asset.export.job = Some(Arc::clone(&cancelled));
-        let marks = marks.clone();
+        let mut marks = asset.export.marks.clone();
         let (send, wake) = (asset.news.0.clone(), ctx.clone());
         std::thread::spawn(move || {
-            let mut writer = Writer {
-                order: &order,
-                marks,
-                written: 0,
-            };
             let go_on = || !cancelled.load(Ordering::Relaxed);
-            let work = || writer.all(&go_on);
+            let work = || order.write(&mut marks, &go_on);
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work));
-            let result = result.unwrap_or_else(|_| Err("internal error".to_owned()));
-            // What was written before a fault is known all the same.
+            let (written, result) = result.unwrap_or((0, Err("internal error".to_owned())));
             let shipped = Shipped {
-                written: writer.written,
-                marks: writer.marks,
+                written,
+                marks,
                 files,
                 folder: order.folder.clone(),
-                state: order.state.clone(),
+                state,
             };
             let _ = send.send(News::Exported(Box::new((shipped, result))));
             wake.request_repaint();
@@ -1120,18 +778,5 @@ mod tests {
         );
         assert_eq!(better("wood_normal.png", ImageKind::NormalDx), None);
         assert_eq!(better("photo.png", ImageKind::Grey), None);
-    }
-
-    #[test]
-    fn a_mesh_without_materials_gets_one() {
-        let mut scene = Scene::default();
-        scene.parts.push(peltit_mesh::Part {
-            triangles: vec![[0, 1, 2]; 3],
-            ..Default::default()
-        });
-        let done = with_slots(&Arc::new(scene), "M");
-        assert_eq!(done.materials, ["M"]);
-        assert_eq!(done.parts[0].materials, [0, 0, 0]);
-        assert!(Arc::ptr_eq(&with_slots(&done, "N"), &done));
     }
 }

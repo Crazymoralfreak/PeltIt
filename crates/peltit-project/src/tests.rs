@@ -194,10 +194,12 @@ fn senseless_graphs_are_refused() {
         r#"{"format":1,"nodes":[{"id":1,"op":"dance"}]}"#,
         r#"{"format":1,"nodes":[{"id":1,"op":"repair","join":true,"clean":true,"turn":true,"normals":true,"inputs":[1]}]}"#,
         r#"{"format":1,"nodes":[{"id":1,"op":"model","slot":"low","path":"a","inputs":[2]}]}"#,
-        r#"{"format":1,"nodes":[{"id":1,"op":"model","slot":"low","path":"a"},{"id":2,"op":"model","slot":"low","path":"a"}]}"#,
+        r#"{"format":1,"nodes":[{"id":1,"op":"model","slot":"low","path":"a"},{"id":1,"op":"model","slot":"low","path":"a"}]}"#,
+        r#"{"format":4,"nodes":[{"id":1,"op":"model","slot":"low","path":"a"},{"id":2,"op":"repair","join":true,"clean":true,"turn":true,"normals":true,"inputs":[{"no":1}]}]}"#,
+        r#"{"format":4,"nodes":[{"id":1,"op":"model","slot":"low","path":"a"},{"id":2,"op":"check","what":"missed","limit":2.0,"inputs":[1]}]}"#,
+        r#"{"format":4,"nodes":[{"id":1,"op":"model","slot":"high","path":"a"},{"id":2,"op":"unwrap","inputs":[1]}]}"#,
         r#"{"format":1,"nodes":[{"id":1,"op":"model","slot":"low","path":"a"},{"id":2,"op":"unwrap","size":0,"inputs":[1]}]}"#,
         r#"{"format":1,"nodes":[{"id":1,"op":"model","slot":"low","path":"a"},{"id":2,"op":"bake","size":7,"inputs":[1]}]}"#,
-        r#"{"format":1,"nodes":[{"id":1,"op":"model","slot":"low","path":"a"},{"id":2,"op":"bake","inputs":[]}]}"#,
         r#"{"format":1,"nodes":[{"id":1,"op":"model","slot":"low","path":"a"},{"id":2,"op":"levels","shares":[],"inputs":[1]}]}"#,
         r#"{"format":1,"nodes":[{"id":1,"op":"model","slot":"low","path":"a","frame":{"unit":-1.0,"z_up":true}}]}"#,
     ] {
@@ -289,7 +291,7 @@ fn materials_stand_behind_the_maps_and_move_with_the_folder() {
     let last = |p: &Project| (p.nodes().last().unwrap().clone(), p.nodes().len());
     let (node, count) = last(&project);
     let before = project.nodes()[count - 2].clone();
-    assert!(matches!(before.op, Op::Bake { .. }) && node.inputs == [before.id]);
+    assert!(matches!(before.op, Op::Bake { .. }) && node.inputs == [Wire::from(before.id)]);
     // They stay when the maps go, and go with the Low-Poly.
     project.set_bake(None);
     assert_eq!(project.materials(), layers);
@@ -351,4 +353,135 @@ fn the_export_stays_at_the_end() {
     project.set_export(Some(bad));
     save(&file, &project, None).unwrap();
     assert!(load(&file).is_err());
+}
+
+/// Low and High, unwrapped and baked, asked twice, written.
+fn branched_in(folder: &Path) -> (Project, [u32; 3]) {
+    let mut p = example(folder);
+    let bake = p.made()[2].unwrap();
+    let when = When {
+        what: Measure::Missed,
+        below: false,
+        limit: 2.0,
+    };
+    let retry = Op::Retry {
+        when,
+        times: 3,
+        wider: 2.0,
+    };
+    let retry = p.add(retry, [1.0; 2]).unwrap();
+    let check = p.add(Op::Check { when }, [2.0; 2]).unwrap();
+    assert!(p.join(bake.into(), retry) && p.join(retry.into(), check));
+    let export = Op::Export {
+        how: Box::default(),
+    };
+    let export = p.add(export, [3.0; 2]).unwrap();
+    let no = Wire {
+        node: check,
+        no: true,
+    };
+    assert!(p.join(no, export));
+    assert!(p.check().is_ok());
+    (p, [retry, check, export])
+}
+
+fn branched() -> (Project, [u32; 3]) {
+    branched_in(Path::new("a"))
+}
+
+#[test]
+fn the_pages_see_through_questions() {
+    let (mut p, [retry, check, export]) = branched();
+    assert!(p.export().is_some() && p.bake().is_some());
+    let graph = peltit_material::builtin(peltit_material::Builtin::ALL[0]);
+    p.set_materials(vec![Worn::new("a".to_owned(), graph, Area::All)]);
+    assert!(p.check().is_ok());
+    // It came between the answer and the files.
+    let material = p.made()[3].unwrap();
+    let no = Wire {
+        node: check,
+        no: true,
+    };
+    assert_eq!(p.node(material).unwrap().inputs, [no]);
+    assert_eq!(p.node(export).unwrap().inputs, [Wire::from(material)]);
+    assert_eq!(p.kind(check), Some(Kind::Maps));
+    p.set_materials(Vec::new());
+    assert_eq!(p.node(export).unwrap().inputs, [no]);
+    // Without maps there is nothing to ask.
+    p.set_bake(None);
+    assert!(p.check().is_ok());
+    assert!(p.node(retry).is_none() && p.node(check).is_none() && p.export().is_some());
+    let (mut p, _) = branched();
+    p.set_source(Slot::Low, None);
+    assert!(p.check().is_ok());
+    assert_eq!(p.nodes().len(), 2);
+}
+
+#[test]
+fn only_sensible_joints_are_made() {
+    let (mut p, [retry, check, export]) = branched();
+    let bake = p.made()[2].unwrap();
+    let uv = p.made()[0].unwrap();
+    for (from, to) in [(check, bake), (export, check), (uv, retry), (check, check)] {
+        assert!(!p.join(from.into(), to), "{from} to {to}");
+    }
+    let high = p.nodes().iter().find(|n| p.slot_of(n.id) == Slot::High);
+    assert!(!p.joins(high.unwrap().id.into(), uv));
+    // A second High-Poly takes the place of the first.
+    let model = Op::Model {
+        slot: Slot::High,
+        path: "b.obj".into(),
+        more: Vec::new(),
+        frame: None,
+    };
+    let other = p.add(model, [0.0; 2]).unwrap();
+    let count = p.node(bake).unwrap().inputs.len();
+    assert!(p.join(other.into(), bake));
+    let node = p.node(bake).unwrap();
+    assert_eq!(node.inputs.len(), count);
+    assert_eq!(p.model_of(node, Slot::High), Some(other.into()));
+    p.take(&[bake].into());
+    assert!(p.check().is_ok() && p.node(retry).unwrap().inputs.is_empty());
+    assert_eq!(p.kind(retry), Some(Kind::Maps));
+}
+
+#[test]
+fn a_free_graph_is_saved_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut p, _) = branched_in(dir.path());
+    let files = Op::Files {
+        folder: dir.path().join("in"),
+        deep: true,
+    };
+    let files = p.add(files, [-5.0, 7.5]).unwrap();
+    let join = p.add(Op::Join, [0.0; 2]).unwrap();
+    assert!(p.join(files.into(), join));
+    let file = dir.path().join("p.peltit");
+    save(&file, &p, None).unwrap();
+    assert_eq!(load(&file).unwrap().project, p);
+}
+
+#[test]
+fn a_recipe_forgets_the_asset() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut p, _) = branched();
+    p.set_export(Some(Export {
+        name: Some("Crate".to_owned()),
+        ..Export::default()
+    }));
+    let recipe = Recipe::new(" Game ", &p, &[Slot::High]);
+    assert!(recipe.asks(Slot::Low) && !recipe.asks(Slot::High));
+    let uv = recipe.project.uv().unwrap();
+    assert_eq!(uv.cut, peltit_uv::Cut::default());
+    assert_eq!(recipe.project.export().unwrap().name, None);
+    let file = dir.path().join(format!("a.{RECIPE}"));
+    recipe.save(&file).unwrap();
+    std::fs::write(dir.path().join(format!("b.{RECIPE}")), "{}").unwrap();
+    std::fs::write(dir.path().join("c.txt"), "").unwrap();
+    let list = Recipe::list(dir.path());
+    assert_eq!(list.len(), 2);
+    let read = list[0].1.as_ref().unwrap();
+    assert_eq!(read.name, "Game");
+    assert!(read.asks(Slot::Low));
+    assert!(list[1].1.is_err());
 }
