@@ -21,7 +21,7 @@ use crate::uv_card::{chooser, number};
 /// More of the pixels than this without a hit is worth a word.
 const FEW: f32 = 0.0005;
 
-fn map_name(map: Map, tr: &Localizer) -> String {
+pub fn map_name(map: Map, tr: &Localizer) -> String {
     match map {
         Map::Normal => tr.tr("map-normal"),
         Map::WorldNormal => tr.tr("map-world-normal"),
@@ -88,7 +88,7 @@ pub fn show(ui: &mut Ui, asset: &mut Asset, tr: &Localizer) {
             .on_hover_text(tr.tr("batch-open-hint"))
             .clicked()
         {
-            asset.bake.batch.open = true;
+            asset.to_batch = true;
         }
     });
 }
@@ -346,7 +346,7 @@ fn short_list(names: &[&str]) -> String {
     out
 }
 
-fn maps(ui: &mut Ui, asset: &Asset, tr: &Localizer, new: &mut Settings) {
+pub fn maps(ui: &mut Ui, asset: &Asset, tr: &Localizer, new: &mut Settings) {
     controls::hint(ui, &tr.tr("bake-maps"));
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.y = 2.0;
@@ -372,7 +372,7 @@ fn maps(ui: &mut Ui, asset: &Asset, tr: &Localizer, new: &mut Settings) {
     }
 }
 
-fn quality(ui: &mut Ui, tr: &Localizer, new: &mut Settings) {
+pub fn quality(ui: &mut Ui, tr: &Localizer, new: &mut Settings) {
     row(ui, |ui| {
         let sizes = [512, 1024, 2048, 4096, 8192, 16384];
         if let Some(size) = chooser(ui, &tr.tr("uv-size"), new.size, &sizes) {
@@ -428,7 +428,7 @@ fn distance(ui: &mut Ui, name: &str, [auto, unit]: [&str; 2], value: &mut Option
     });
 }
 
-fn rays(ui: &mut Ui, asset: &Asset, tr: &Localizer, new: &mut Settings) {
+pub fn rays(ui: &mut Ui, asset: &Asset, tr: &Localizer, new: &mut Settings) {
     if asset.model(Slot::Cage).is_some() {
         controls::hint(ui, &tr.tr("bake-with-cage"));
     }

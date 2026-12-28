@@ -16,6 +16,7 @@ use crate::{Page, PeltItApp, pages};
 pub fn article_for(page: Page) -> &'static str {
     match page {
         Page::Asset => "models",
+        Page::Pipeline | Page::Batch | Page::Recipes => "pipeline",
         Page::Journal => "problems",
         Page::Settings => "settings",
         Page::About => "updates",
@@ -52,6 +53,11 @@ impl PeltItApp {
             let button = Button::new(self.tr.tr("tour-start-export")).icon(Icon::PLAY);
             if ui.add(button).clicked() {
                 tour = Some(Course::Export);
+            }
+            let button = Button::new(self.tr.tr("tour-start-pipeline")).icon(Icon::PLAY);
+            // It runs a pipeline of its own.
+            if ui.add_enabled(!self.runs.busy(), button).clicked() {
+                tour = Some(Course::Pipeline);
             }
         });
         let lang = match self.tr.language() {

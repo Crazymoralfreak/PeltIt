@@ -471,3 +471,18 @@ fn the_recipes_of_the_program_work() {
         assert!(dir.path().join(key).is_dir());
     }
 }
+
+#[test]
+fn a_node_that_lies_aside_is_left_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = chain(dir.path());
+    let loose = p.add(Op::Join, [0.0; 2]).unwrap();
+    let (outcome, told) = go(&mut Runner::default(), &p, &[], &Options::default());
+    assert_eq!(outcome, Outcome::Done);
+    assert!(told.contains(&(0, loose, State::Skipped)));
+    // Where something is to be written the missing joint is told.
+    let maps = p.add(Op::Maps { folder: None }, [0.0; 2]).unwrap();
+    let (outcome, told) = go(&mut Runner::default(), &p, &[], &Options::default());
+    assert_eq!(outcome, Outcome::Failed);
+    assert!(told.contains(&(0, maps, State::Failed(Fault::Open))));
+}

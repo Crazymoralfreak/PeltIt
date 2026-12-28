@@ -15,11 +15,11 @@ use peltit_render::{Coat, Shading, Skin};
 use peltit_work::bake::{self as work, Set};
 pub use peltit_work::files::{asset_name, files, own_file, write};
 
+use crate::PeltItApp;
 use crate::asset::{Ask, Asset, Model, News, file_name};
 use crate::brush::Brush;
 use crate::journal::{Event, Level as Weight};
 use crate::maps_view::MapsView;
-use crate::{PeltItApp, batch};
 
 /// What the panel of the maps and the skin of the model show.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -283,7 +283,6 @@ pub struct Bake {
     pub view: MapsView,
     pub overwrite: Option<Overwrite>,
     pub writing: bool,
-    pub batch: batch::Batch,
 }
 
 impl Default for Bake {
@@ -306,7 +305,6 @@ impl Default for Bake {
             view: MapsView::default(),
             overwrite: None,
             writing: false,
-            batch: batch::Batch::default(),
         }
     }
 }
@@ -858,14 +856,12 @@ impl PeltItApp {
             }),
             Ask::DecalColor => self.asset.change_bake(|s| s.decal.color = Some(first)),
             Ask::DecalNormal => self.asset.change_bake(|s| s.decal.normal = Some(first)),
-            Ask::BatchFiles => self.asset.bake.batch.add(files),
             Ask::AssetFolder => {
                 let mut how = self.asset.export_how();
                 how.folder = Some(first);
                 self.asset.export.edit = None;
                 self.asset.history.change(|p| p.set_export(Some(how)));
             }
-            Ask::BatchFolder => self.asset.bake.batch.folder = Some(first),
             Ask::NodeImage(node) => self.asset.node_image(node, first),
             Ask::ChannelImage(channel) => self.asset.channel_image(channel, first),
             Ask::Models(_)
@@ -878,7 +874,15 @@ impl PeltItApp {
             | Ask::NormalMap
             | Ask::NormalDetail
             | Ask::NormalAs
-            | Ask::MaterialAs => {}
+            | Ask::MaterialAs
+            | Ask::BatchFiles
+            | Ask::BatchAssets
+            | Ask::BatchFolder
+            | Ask::BatchWatch
+            | Ask::StepModel(_)
+            | Ask::StepFolder(_)
+            | Ask::RecipeFiles
+            | Ask::RecipeAs => {}
         }
     }
 }

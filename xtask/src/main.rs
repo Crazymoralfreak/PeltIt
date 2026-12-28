@@ -127,7 +127,7 @@ fn sources(root: &Path) -> Vec<(String, PathBuf, String)> {
                     && path.file_name().is_some_and(|f| f != "tests.rs")
                     && let Ok(text) = fs::read_to_string(&path)
                 {
-                    out.push((name.clone(), path, strip_tests(&text)));
+                    out.push((name.clone(), path, strip_tests(&text).to_owned()));
                 }
             }
         }
@@ -136,13 +136,15 @@ fn sources(root: &Path) -> Vec<(String, PathBuf, String)> {
     out
 }
 
-/// The text before the first `#[cfg(test)]`: test modules sit at the end
-/// of a file in this repository.
-fn strip_tests(text: &str) -> String {
-    match text.find("#[cfg(test)]") {
-        Some(i) => text[..i].to_owned(),
-        None => text.to_owned(),
-    }
+/// The text before the module of tests, which sits at the end of a file in
+/// this repository. Single items for the tests may stand before it.
+fn strip_tests(text: &str) -> &str {
+    let tests = text.match_indices("#[cfg(test)]").find(|(i, _)| {
+        let mut rest = text[*i..].lines().skip(1);
+        let next = rest.find(|l| !l.trim_start().starts_with("#["));
+        next.is_some_and(|l| l.trim_start().starts_with("mod "))
+    });
+    tests.map_or(text, |(i, _)| &text[..i])
 }
 
 fn ftl_keys(path: &Path) -> BTreeSet<String> {

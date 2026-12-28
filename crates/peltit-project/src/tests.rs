@@ -485,3 +485,60 @@ fn a_recipe_forgets_the_asset() {
     assert!(read.asks(Slot::Low));
     assert!(list[1].1.is_err());
 }
+
+#[test]
+fn a_recipe_takes_the_models_that_are_open() {
+    let (mut p, _) = branched();
+    p.notes.push(Note {
+        text: "Проверка".to_owned(),
+        at: [0.0; 2],
+        size: Note::LEAST,
+    });
+    let recipe = Recipe::new("r", &p, &[]).project;
+    assert!(recipe.source(Slot::Low).is_none() && recipe.notes == p.notes);
+    let filled = recipe.clone().filled(&p);
+    for slot in [Slot::Low, Slot::High] {
+        let (new, old) = (filled.source(slot).unwrap(), p.source(slot).unwrap());
+        assert_eq!((new.path, new.frame), (old.path, old.frame));
+    }
+    // From a High-Poly alone, if the Low-Poly is made simpler anyway.
+    let mut high = Project::default();
+    high.set_source(Slot::High, p.source(Slot::High));
+    assert!(recipe.clone().filled(&high).source(Slot::Low).is_none());
+    let mut simple = recipe;
+    let low = simple
+        .nodes()
+        .iter()
+        .find(|n| {
+            matches!(
+                n.op,
+                Op::Model {
+                    slot: Slot::Low,
+                    ..
+                }
+            )
+        })
+        .unwrap()
+        .id;
+    let reduce = simple.add(Op::Reduce { triangles: 9 }, [0.0; 2]).unwrap();
+    let uv = simple.made()[0].unwrap();
+    assert!(simple.join(low.into(), reduce) && simple.join(reduce.into(), uv));
+    assert!(simple.filled(&high).source(Slot::Low).is_some());
+}
+
+#[test]
+fn a_part_is_copied_with_its_joints() {
+    let (mut p, [retry, check, export]) = branched();
+    let part = p.copy(&[retry, check, export].into());
+    let count = p.nodes().len();
+    let new = p.paste(&part, [10.0, 0.0]);
+    assert_eq!((new.len(), p.nodes().len()), (3, count + 3));
+    assert!(p.check().is_ok());
+    let twin = p.node(new[&check]).unwrap();
+    assert_eq!(
+        (twin.inputs[0].node, twin.at),
+        (new[&retry], Some([12.0, 2.0]))
+    );
+    assert!(p.node(new[&retry]).unwrap().inputs.is_empty());
+    assert!(p.node(new[&export]).unwrap().inputs[0].no);
+}

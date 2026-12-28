@@ -21,7 +21,7 @@ use crate::export::{Export, Shipped};
 use crate::journal::{Event, Level};
 use crate::unwrap::{Unwrapped, Uv};
 use crate::view3d::View3d;
-use crate::{Page, PeltItApp, batch};
+use crate::{Page, PeltItApp};
 
 /// Models kept for undo beside those in use, and their triangles in all.
 const CACHED: usize = 8;
@@ -161,8 +161,6 @@ pub enum News {
     Exported(Box<(Shipped, Result<(), String>)>),
     /// How the UV of the file of a Low-Poly lies.
     Measured(u64, Box<peltit_uv::Layout>),
-    /// None in place of an item: the batch has ended.
-    Batch(u64, Option<(usize, batch::State)>),
     /// Where to write the Low-Poly; None when the dialog was closed.
     MeshAs(Option<PathBuf>),
     MeshWritten(PathBuf, Result<(), Error>),
@@ -220,15 +218,26 @@ pub enum Ask {
     NodeImage(Option<u32>),
     /// An image for a channel of the picked material on the model.
     ChannelImage(peltit_graph::Channel),
-    /// Low-Polys to bake one after another, and the folder for their maps.
+    /// Models for the batch, a folder with such, the folder to write to and
+    /// the one that is watched.
     BatchFiles,
+    BatchAssets,
     BatchFolder,
+    BatchWatch,
+    /// The file or folder of a node of the pipeline.
+    StepModel(u32),
+    StepFolder(u32),
+    /// Recipes for the library, and where to write one.
+    RecipeFiles,
+    RecipeAs,
     /// Where the asset goes for an engine.
     AssetFolder,
 }
 
 pub struct Asset {
     pub history: History,
+    /// The page of the batch was asked for.
+    pub to_batch: bool,
     /// Where the project is on the disk.
     pub file: Option<PathBuf>,
     models: [Option<Model>; 4],
@@ -253,6 +262,7 @@ impl Default for Asset {
     fn default() -> Self {
         Self {
             history: History::default(),
+            to_batch: false,
             file: None,
             models: [None, None, None, None],
             troubles: [None, None, None, None],
@@ -695,8 +705,7 @@ impl PeltItApp {
                 .collect::<Vec<_>>()
         });
         if !dropped.is_empty() && self.tour.is_none() {
-            self.page = Page::Asset;
-            self.open_files(ctx, dropped);
+            self.take_dropped(ctx, dropped);
         }
         while let Ok(news) = self.asset.news.1.try_recv() {
             match news {
@@ -720,6 +729,16 @@ impl PeltItApp {
                     self.settings.substance = files.into_iter().next();
                 }
                 News::Picked(files, Ask::Models(slot)) => self.open_models(ctx, files, slot),
+                News::Picked(files, ask @ (Ask::StepModel(_) | Ask::StepFolder(_))) => {
+                    self.step_picked(ctx, files, ask);
+                }
+                News::Picked(
+                    files,
+                    ask @ (Ask::BatchFiles | Ask::BatchAssets | Ask::BatchFolder | Ask::BatchWatch),
+                ) => self.batch_picked(ctx, files, ask),
+                News::Picked(files, ask @ (Ask::RecipeFiles | Ask::RecipeAs)) => {
+                    self.recipe_picked(ctx, files, ask);
+                }
                 News::Picked(files, ask) => self.maps_picked(ctx, files, ask),
                 News::Unwrapped(job, result) => self.asset.uv_news(job, *result),
                 News::Baked(job, result) => {
@@ -732,7 +751,6 @@ impl PeltItApp {
                 News::MapsWritten(folder, result) => self.maps_written(&folder, result),
                 News::Exported(done) => self.asset_written(done.0, done.1),
                 News::Measured(number, layout) => self.asset.measured(number, *layout),
-                News::Batch(job, item) => self.asset.bake.batch.news(job, item),
                 News::MeshAs(file) => self.write_mesh(ctx, file),
                 News::MeshWritten(file, result) => self.mesh_written(&file, result),
                 News::ProjectPicked(file) => self.read_project(ctx, file),
@@ -941,6 +959,27 @@ impl PeltItApp {
         }
     }
 
+    /// Files go where the open page needs them; recipes know their place.
+    fn take_dropped(&mut self, ctx: &egui::Context, dropped: Vec<PathBuf>) {
+        let (recipes, files): (Vec<_>, Vec<_>) = dropped
+            .into_iter()
+            .partition(|f| crate::recipes::is_recipe(f));
+        if !recipes.is_empty() {
+            self.take_recipes(ctx, recipes);
+        }
+        if files.is_empty() {
+            return;
+        }
+        if self.page == Page::Batch {
+            self.batch_picked(ctx, files, Ask::BatchFiles);
+            return;
+        }
+        if self.page != Page::Pipeline {
+            self.page = Page::Asset;
+        }
+        self.open_files(ctx, files);
+    }
+
     /// Opens the file dialog of the system when a button asked for it. The
     /// dialog is made here, as macOS wants, and waited for aside.
     pub(crate) fn file_dialog(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
@@ -955,12 +994,20 @@ impl PeltItApp {
         let (send, wake) = (self.asset.news.0.clone(), ctx.clone());
         if matches!(
             ask,
-            Ask::Maps | Ask::Textures | Ask::BatchFolder | Ask::MaterialFolder | Ask::AssetFolder
+            Ask::Maps
+                | Ask::Textures
+                | Ask::BatchAssets
+                | Ask::BatchFolder
+                | Ask::BatchWatch
+                | Ask::StepFolder(_)
+                | Ask::MaterialFolder
+                | Ask::AssetFolder
         ) {
-            let title = if ask == Ask::MaterialFolder {
-                self.tr.tr("shelf-import-folder")
-            } else {
-                self.tr.tr("bake-folder")
+            let title = match ask {
+                Ask::MaterialFolder => self.tr.tr("shelf-import-folder"),
+                Ask::BatchAssets | Ask::BatchWatch => self.tr.tr("batch-models-folder"),
+                Ask::StepFolder(_) => self.tr.tr("batch-choose-folder"),
+                _ => self.tr.tr("bake-folder"),
             };
             let folder = dialog.set_title(title).pick_folder();
             std::thread::spawn(move || {
@@ -971,8 +1018,13 @@ impl PeltItApp {
             });
             return;
         }
-        if matches!(ask, Ask::MaterialAs | Ask::NormalAs) {
-            let dialog = if ask == Ask::NormalAs {
+        if matches!(ask, Ask::MaterialAs | Ask::NormalAs | Ask::RecipeAs) {
+            let dialog = if ask == Ask::RecipeAs {
+                dialog
+                    .set_title(self.tr.tr("shelf-export"))
+                    .set_file_name(self.recipe_name())
+                    .add_filter("PeltIt", &[peltit_project::RECIPE])
+            } else if ask == Ask::NormalAs {
                 dialog
                     .set_title(self.tr.tr("normals-save"))
                     .set_file_name(self.normal_name())
@@ -1010,6 +1062,10 @@ impl PeltItApp {
             dialog
                 .set_title(self.tr.tr("shelf-import-files"))
                 .add_filter(self.tr.tr("shelf-files"), &crate::shelf::FILES)
+        } else if ask == Ask::RecipeFiles {
+            dialog
+                .set_title(self.tr.tr("shelf-import"))
+                .add_filter("PeltIt", &[peltit_project::RECIPE])
         } else if images {
             dialog
                 .set_title(self.tr.tr("image-open"))

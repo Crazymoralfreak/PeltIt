@@ -81,6 +81,15 @@ pub enum Event {
         count: String,
         folder: String,
     },
+    /// A pipeline has done all its assets.
+    RunDone {
+        count: String,
+        seconds: String,
+    },
+    RunFailed {
+        count: String,
+        reason: String,
+    },
 }
 
 impl Event {
@@ -92,6 +101,7 @@ impl Event {
             Event::Crashed
             | Event::WriteFailed { .. }
             | Event::BakeFailed { .. }
+            | Event::RunFailed { .. }
             | Event::ModelFailed { .. } => Level::Error,
             _ => Level::Info,
         }
@@ -118,6 +128,8 @@ impl Event {
             Event::Baked { .. } => "journal-baked",
             Event::BakeFailed { .. } => "journal-bake-failed",
             Event::MapsWritten { .. } => "journal-maps-written",
+            Event::RunDone { .. } => "journal-run-done",
+            Event::RunFailed { .. } => "journal-run-failed",
         }
     }
 
@@ -140,6 +152,8 @@ impl Event {
                 vec![("good", good), ("seconds", seconds), ("by", by)]
             }
             Event::MapsWritten { count, folder } => vec![("count", count), ("folder", folder)],
+            Event::RunDone { count, seconds } => vec![("count", count), ("seconds", seconds)],
+            Event::RunFailed { count, reason } => vec![("count", count), ("reason", reason)],
             Event::UpdateFailed { reason }
             | Event::BakeFailed { reason }
             | Event::WriteFailed { reason } => {

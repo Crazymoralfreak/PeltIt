@@ -7,6 +7,7 @@ mod bake;
 mod bake_card;
 mod batch;
 mod brush;
+mod canvas;
 mod dress;
 mod export;
 mod export_dialog;
@@ -20,11 +21,15 @@ mod layout;
 mod maps_view;
 mod material_card;
 mod measure;
+mod nodes;
 mod normal_tool;
 mod pages;
 mod parameters;
+mod pipeline;
 mod project;
+mod recipes;
 mod report;
+mod runs;
 mod sample;
 mod saver;
 mod shelf;
@@ -52,6 +57,9 @@ use peltit_ui_kit::{Icon, Palette, SystemLook, UNTINTED, controls};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Page {
     Asset,
+    Pipeline,
+    Batch,
+    Recipes,
     Journal,
     Help,
     Settings,
@@ -65,6 +73,9 @@ impl Page {
     fn icon(self) -> Icon {
         match self {
             Page::Asset => Icon::ASSET,
+            Page::Pipeline => Icon::FLOW,
+            Page::Batch => Icon::BATCH,
+            Page::Recipes => Icon::RECIPE,
             Page::Journal => Icon::LOG,
             Page::Help => Icon::HELP,
             Page::Settings => Icon::GEAR,
@@ -77,6 +88,9 @@ impl Page {
     fn label_key(self) -> &'static str {
         match self {
             Page::Asset => "page-asset",
+            Page::Pipeline => "page-pipeline",
+            Page::Batch => "page-batch",
+            Page::Recipes => "page-recipes",
             Page::Journal => "page-journal",
             Page::Help => "page-help",
             Page::Settings => "page-settings",
@@ -130,6 +144,11 @@ struct PeltItApp {
     dragged_out: bool,
     /// The canvas with the nodes of a material.
     flow: flow::Flow,
+    /// The canvas with the steps of the project.
+    pipeline: pipeline::Pipeline,
+    runs: runs::Runs,
+    batch: batch::Batch,
+    recipes: recipes::Recipes,
     /// The library of materials.
     shelf: shelf::Shelf,
     normals: Option<normal_tool::NormalTool>,
@@ -138,6 +157,8 @@ struct PeltItApp {
     layouts_saved: String,
     tour: Option<tour::Tour>,
     stash: Option<tour::Stash>,
+    /// The models of the tour that runs a pipeline.
+    files: Option<sample::Files>,
     /// The tour is still to be offered.
     first_run: bool,
     help_article: &'static str,
@@ -174,12 +195,17 @@ impl PeltItApp {
             drag_out: Vec::new(),
             dragged_out: false,
             flow: flow::Flow::default(),
+            pipeline: pipeline::Pipeline::default(),
+            runs: runs::Runs::default(),
+            batch: batch::Batch::default(),
+            recipes: recipes::Recipes::default(),
             shelf: shelf::Shelf::default(),
             normals: None,
             layouts: layout::Layouts::default(),
             layouts_saved: String::new(),
             tour: None,
             stash: None,
+            files: None,
             first_run: false,
             help_article: peltit_help::DEFAULT,
             help_query: String::new(),
@@ -237,9 +263,14 @@ impl PeltItApp {
         self.tend_asset(&ctx);
         self.tend_project(&ctx);
         self.tend_shelf(&ctx);
+        self.tend_runs(&ctx);
         self.navigation(ui);
+        self.settle_pipeline(&ctx);
         match self.page {
             Page::Asset => self.asset_page(ui),
+            Page::Pipeline => self.pipeline_page(ui),
+            Page::Batch => self.batch_page(ui),
+            Page::Recipes => self.recipes_page(ui),
             Page::Journal => self.journal_page(ui),
             Page::Help => self.help_page(ui),
             Page::Settings => self.settings_page(ui),
@@ -249,7 +280,7 @@ impl PeltItApp {
         }
         self.report_dialog(&ctx);
         self.project_dialogs(&ctx);
-        self.batch_dialog(&ctx);
+        self.recipe_dialogs(&ctx);
         self.export_dialog(&ctx);
         self.overwrite_dialog(&ctx);
         self.shelf_dialogs(&ctx);
@@ -296,6 +327,9 @@ impl PeltItApp {
                 });
                 ui.add_space(12.0);
                 self.nav(ui, Page::Asset);
+                self.nav(ui, Page::Pipeline);
+                self.nav(ui, Page::Batch);
+                self.nav(ui, Page::Recipes);
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
                     self.nav(ui, Page::About);
                     self.nav(ui, Page::Settings);
@@ -312,6 +346,8 @@ impl PeltItApp {
         let item = controls::nav_item(ui, page.icon(), &label, self.page == page);
         match page {
             Page::Asset => tour::mark(&item, tour::Target::NavAsset),
+            Page::Pipeline => tour::mark(&item, tour::Target::NavPipeline),
+            Page::Recipes => tour::mark(&item, tour::Target::NavRecipes),
             Page::Settings => tour::mark(&item, tour::Target::NavSettings),
             Page::Help => tour::mark(&item, tour::Target::NavHelp),
             _ => {}

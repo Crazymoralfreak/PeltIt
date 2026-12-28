@@ -669,6 +669,14 @@ impl Runner {
             }
             _ => {}
         }
+        if node.inputs.is_empty() {
+            // A part that lies aside and leads nowhere is in nobody's way;
+            // where files are wanted, a missing joint must be told.
+            let mut led = behind(run.graph, node.id).into_iter();
+            let writes = led.any(|id| run.graph.node(id).is_some_and(|n| !n.op.gives()));
+            let asked = run.options.until == Some(node.id);
+            return Err((writes || asked).then_some(Fault::Open));
+        }
         let flows = |w: &peltit_project::Wire| {
             let value = self.last.get(&w.node)?;
             // A check gives to one side only.
@@ -683,9 +691,6 @@ impl Runner {
             let wire = run.graph.main(node).ok_or(Some(Fault::Open))?;
             flows(&wire)
         };
-        if node.inputs.is_empty() {
-            return Err(Some(Fault::Open));
-        }
         found.map(Some).ok_or(None)
     }
 

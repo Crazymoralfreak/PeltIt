@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use eframe::egui_wgpu::RenderState;
 use glam::{Vec2, Vec3};
 use peltit_mesh::{Part, Repair, Scene};
-use peltit_project::{Slot, Source};
+use peltit_project::{Kind, Slot, Source};
 
 use crate::asset::{Asset, Model};
 
@@ -195,6 +195,58 @@ pub fn dressed(render: Option<RenderState>, step: usize) -> Asset {
         let graph = peltit_material::builtin(peltit_material::Builtin::Rust);
         asset.put_on("Rust".to_owned(), graph, peltit_project::Area::All);
     }
+    asset
+}
+
+/// A folder for the models of the tour that runs a pipeline; gone with it.
+pub struct Files(PathBuf);
+
+impl Files {
+    pub fn new() -> Option<Self> {
+        let name = format!("peltit-tour-{}", std::process::id());
+        let folder = std::env::temp_dir().join(name);
+        std::fs::create_dir_all(&folder).ok()?;
+        let files = Self(folder);
+        for (name, scene) in [("ball_low", ball(ROWS, true)), ("ball_high", bumpy())] {
+            peltit_mesh::write::save(&files.0.join(name).with_extension("glb"), &scene).ok()?;
+        }
+        Some(files)
+    }
+
+    pub fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl Drop for Files {
+    fn drop(&mut self) {
+        // Only what was put there.
+        for name in ["ball_low.glb", "ball_high.glb"] {
+            let _ = std::fs::remove_file(self.0.join(name));
+        }
+        let _ = std::fs::remove_dir(&self.0);
+    }
+}
+
+/// The asset as `step` of the tour of the pipeline finds it.
+pub fn piped(render: Option<RenderState>, step: usize, folder: &std::path::Path) -> Asset {
+    let mut asset = baked(render, 0);
+    asset.history.change(|p| {
+        for (slot, name) in [(Slot::Low, "ball_low.glb"), (Slot::High, "ball_high.glb")] {
+            if let Some(mut source) = p.source(slot) {
+                source.path = folder.join(name);
+                p.set_source(slot, Some(source));
+            }
+        }
+        if step >= 3
+            && let Some(bake) = p.nodes().iter().find(|n| p.kind(n.id) == Some(Kind::Maps))
+        {
+            let (id, op) = (bake.id, crate::nodes::retry());
+            if let Some(new) = p.add(op, [0.0; 2]) {
+                p.join(id.into(), new);
+            }
+        }
+    });
     asset
 }
 

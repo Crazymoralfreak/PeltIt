@@ -16,6 +16,8 @@ Rules that shape the code:
 |---|---|
 | `peltit` | The executable |
 | `peltit-app` | The window: pages, panels, tours, the journal, writing files |
+| `peltit-cli` | The commands of the terminal; same work as the window |
+| `peltit-work` | Runs a pipeline: tasks, cache, trace, writing, recipes of the program, the watched folder |
 | `peltit-ui-kit`, `peltit-i18n`, `peltit-help` | Colours and controls, texts, help articles |
 | `peltit-project` | The graph of an asset, the file `.peltit`, undo |
 | `peltit-mesh` | Reads FBX, OBJ, glTF and STL; checks and repairs; writes GLB and OBJ |
@@ -66,3 +68,11 @@ Every step is also written to a copy in the data folder, next to a file that sta
 3. A thread counts the materials for each level and tile, the same way as for the view, and writes the files. A file whose content did not change is not written again.
 4. The program remembers when it wrote a file. If another program has touched it since, the window asks before it is replaced.
 5. The model has the very triangles its maps were baked on.
+
+## How a pipeline runs
+
+1. The project is a typed graph (`peltit-project`). The cards of the asset page and the canvas change the same nodes; a recipe is that graph without the user's files.
+2. `peltit_work::run::Runner` takes the graph and a list of tasks, one per asset. It goes over the nodes in their order and tells every step as an event; the window, the batch, the watched folder and the command line all use it.
+3. What a node made is kept under a key of its settings and of all before it, so only what changed is done again.
+4. Files that the runner did not write itself, or that were changed since, are not replaced unless asked for.
+5. Files on other computers are read only if the user has picked them; a graph from somebody else cannot do that. `sbsrender` is never started from here.

@@ -139,7 +139,7 @@ impl PeltItApp {
         }
     }
 
-    fn project_name(&self) -> Option<String> {
+    pub(crate) fn project_name(&self) -> Option<String> {
         let file = self.asset.file.as_ref()?;
         Some(file.file_stem()?.to_string_lossy().into_owned())
     }
@@ -154,7 +154,7 @@ impl PeltItApp {
         if self.stash.is_some() {
             return;
         }
-        if self.page == Page::Asset
+        if matches!(self.page, Page::Asset | Page::Pipeline)
             && self.keeper.question.is_none()
             && self.tour.is_none()
             && !ctx.egui_wants_keyboard_input()
@@ -226,7 +226,10 @@ impl PeltItApp {
 
     fn go(&mut self, ctx: &egui::Context, next: Next) {
         match next {
-            Next::New => self.asset.replace(ctx, History::default(), None),
+            Next::New => {
+                self.pipeline.renew();
+                self.asset.replace(ctx, History::default(), None);
+            }
             Next::Choose => self.keeper.ask = Some(Ask::Open),
             Next::Open(file) => self.read_project(ctx, file),
             Next::Close => {
@@ -258,6 +261,7 @@ impl PeltItApp {
                 self.page = Page::Asset;
                 self.settings.remember(&file);
                 let history = History::opened(loaded.project);
+                self.pipeline.renew();
                 self.asset.replace(ctx, history, Some(file));
                 self.note(Event::ProjectOpened { file: name });
             }
@@ -484,6 +488,7 @@ impl PeltItApp {
                 .map(|l| l.project)
                 .unwrap_or_default();
             let history = History::recovered(found.loaded.project, on_disk);
+            self.pipeline.renew();
             self.asset.replace(ctx, history, home);
             self.note(Event::ProjectRecovered { file: name });
             // The copy of this run is written before the old one goes.

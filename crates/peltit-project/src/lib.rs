@@ -26,7 +26,7 @@ use peltit_uv::Settings;
 use serde::{Deserialize, Serialize};
 
 pub use file::{Error, Loaded, load, read, save, write};
-pub use graph::{BRANCHES, Kind, MOST, Node, Project, Source, Wire};
+pub use graph::{BRANCHES, Kind, MOST, Node, Note, Project, Source, Wire};
 pub use history::History;
 pub use recipe::{RECIPE, Recipe};
 

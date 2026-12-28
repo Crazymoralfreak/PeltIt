@@ -24,6 +24,7 @@ pub enum Course {
     Bake,
     Material,
     Export,
+    Pipeline,
 }
 
 impl Course {
@@ -36,6 +37,7 @@ impl Course {
             Course::Bake => "bake",
             Course::Material => "material",
             Course::Export => "export",
+            Course::Pipeline => "pipeline",
         }
     }
 
@@ -47,6 +49,7 @@ impl Course {
             Course::Bake => &BAKE,
             Course::Material => &MATERIAL,
             Course::Export => &EXPORT,
+            Course::Pipeline => &PIPELINE,
         }
     }
 }
@@ -84,6 +87,11 @@ pub enum Target {
     Findings,
     WriteAsset,
     Flow,
+    NavPipeline,
+    NavRecipes,
+    Canvas,
+    AddStep,
+    RunSteps,
 }
 
 /// What finishes a step.
@@ -121,6 +129,9 @@ enum Done {
     Mended,
     /// The same for the asset.
     AssetAsked,
+    StepChosen,
+    StepAdded,
+    Ran,
 }
 
 /// One step of a tour.
@@ -212,6 +223,31 @@ const EXPORT: [Step; 3] = [
     on_asset(Target::WriteAsset, Done::AssetAsked),
 ];
 
+const fn on_canvas(target: Target, done: Done) -> Step {
+    Step {
+        target,
+        page: Some(Page::Pipeline),
+        done,
+    }
+}
+
+/// The ball with bumps, in files of their own for as long as the tour goes.
+const PIPELINE: [Step; 5] = [
+    Step {
+        target: Target::NavPipeline,
+        page: None,
+        done: Done::Opened(Page::Pipeline),
+    },
+    on_canvas(Target::Canvas, Done::StepChosen),
+    on_canvas(Target::AddStep, Done::StepAdded),
+    on_canvas(Target::RunSteps, Done::Ran),
+    Step {
+        target: Target::NavRecipes,
+        page: None,
+        done: Done::Opened(Page::Recipes),
+    },
+];
+
 /// What the user had open while a tour shows a model of its own.
 pub struct Stash {
     pub asset: Asset,
@@ -251,6 +287,11 @@ impl Step {
             Target::Export => ("tour-export", "tour-export-text"),
             Target::Findings => ("tour-findings", "tour-findings-text"),
             Target::WriteAsset => ("tour-write", "tour-write-text"),
+            Target::NavPipeline => ("tour-pipeline", "tour-pipeline-text"),
+            Target::Canvas => ("tour-canvas", "tour-canvas-text"),
+            Target::AddStep => ("tour-add-step", "tour-add-step-text"),
+            Target::RunSteps => ("tour-run", "tour-run-text"),
+            Target::NavRecipes => ("tour-recipes", "tour-recipes-text"),
         }
     }
 }
@@ -300,6 +341,8 @@ pub struct Tour {
     /// The size of the hint, known after it was drawn once.
     /// The material as the step found it.
     graph: Option<peltit_graph::Graph>,
+    /// How many steps the pipeline had.
+    steps: usize,
     hint: Vec2,
 }
 
@@ -331,6 +374,11 @@ impl PeltItApp {
         if let Some(stash) = self.stash.take() {
             self.asset = stash.asset;
             self.layouts = stash.layouts;
+            self.pipeline.renew();
+            // Files of the tour, and what it ran, go with it.
+            if self.files.take().is_some() {
+                self.runs.canvas = None;
+            }
         }
     }
 
@@ -355,11 +403,19 @@ impl PeltItApp {
                 Course::Bake => sample::baked(render, step),
                 Course::Material => sample::dressed(render, step),
                 Course::Export => sample::exported(render, step),
+                Course::Pipeline => {
+                    if self.files.is_none() {
+                        self.files = sample::Files::new();
+                    }
+                    let folder = self.files.as_ref().map(|f| f.path());
+                    sample::piped(render, step, folder.unwrap_or("".as_ref()))
+                }
                 _ => sample::asset(render, step),
             };
             let asset = std::mem::replace(&mut self.asset, asset);
             // A node may be chosen from before.
             self.flow = crate::flow::Flow::default();
+            self.pipeline.renew();
             if self.stash.is_none() {
                 self.stash = Some(Stash {
                     asset,
@@ -392,6 +448,7 @@ impl PeltItApp {
                 let worn = self.asset.history.now().materials().first();
                 worn.map(|w| crate::dress::flat(&w.graph))
             },
+            steps: self.asset.history.now().nodes().len(),
             hint: vec2(HINT_WIDTH, 150.0),
         });
     }
@@ -499,6 +556,12 @@ impl PeltItApp {
             Done::TexturesAsked => asset.ask == Some(crate::asset::Ask::Textures),
             Done::ExportOpened => asset.export.open,
             Done::Mended => still && asset.fitting().is_some_and(|d| !d.draft),
+            Done::StepChosen => !self.pipeline.chosen.is_empty(),
+            Done::StepAdded => asset.history.now().nodes().len() > tour.steps,
+            Done::Ran => {
+                let board = self.runs.canvas.as_ref();
+                board.is_some_and(|b| b.outcome == Some(peltit_work::run::Outcome::Done))
+            }
             Done::AssetAsked => asset.ask == Some(crate::asset::Ask::AssetFolder),
         };
         if done {

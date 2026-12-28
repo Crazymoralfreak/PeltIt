@@ -39,4 +39,4 @@ If there is no Low-Poly, **Make from the High-Poly** simplifies the model to the
 
 ## Many files
 
-**Several Low-Polys** bakes one High-Poly onto many files with the same settings. You can close the dialog, the work goes on.
+**Do many** opens the page **Batch**: the same settings are used for many models, and the High-Poly of the project serves all that have none of their own.

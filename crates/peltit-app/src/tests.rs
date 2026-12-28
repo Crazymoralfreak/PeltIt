@@ -288,7 +288,7 @@ fn wait(w: &mut Harness<'_, PeltItApp>) {
         || w.state().asset.uv.progress().is_some()
         || w.state().asset.bake.progress().is_some()
         || w.state().asset.bake.writing
-        || w.state().asset.bake.batch.busy()
+        || w.state().runs.busy()
     {
         assert!(start.elapsed().as_secs() < 60, "a job does not end");
         std::thread::sleep(std::time::Duration::from_millis(5));
@@ -851,23 +851,16 @@ fn a_batch_goes_on_after_a_bad_file() {
     ];
     let out = dir.path().join("out");
     std::fs::create_dir(&out).unwrap();
-    let batch = &mut w.state_mut().asset.bake.batch;
-    batch.open = true;
-    batch.add(files);
-    batch.folder = Some(out.clone());
-    w.run();
-    w.get_by_label("Bake all").click();
+    let ctx = w.ctx.clone();
+    let app = w.state_mut();
+    app.page = Page::Batch;
+    app.batch_picked(&ctx, files, asset::Ask::BatchFiles);
+    app.batch_picked(&ctx, vec![out.clone()], asset::Ask::BatchFolder);
+    until(&mut w, |a| a.batch.items.len() == 3);
+    w.get_by_label("Run").click();
     w.step();
     wait(&mut w);
-    let states: Vec<_> = w
-        .state()
-        .asset
-        .bake
-        .batch
-        .items
-        .iter()
-        .map(|i| &i.state)
-        .collect();
+    let states: Vec<_> = w.state().batch.items.iter().map(|i| &i.state).collect();
     assert!(
         matches!(
             states[..],
@@ -1198,7 +1191,6 @@ fn bake_pictures_more() {
         ("bake-ao", "en", "dark", Shading::Skin),
         ("bake-levels", "ru", "dark", Shading::Skin),
         ("bake-tour", "ru", "light", Shading::Plain),
-        ("bake-batch", "ru", "light", Shading::Skin),
     ]);
 }
 
@@ -1310,21 +1302,6 @@ fn draw_views(shots: &[(&str, &str, &str, peltit_render::Shading)]) {
                 wait(&mut w);
                 w.state_mut().asset.bake.level = 3;
                 w.state_mut().asset.view.wires = true;
-            }
-            if name == "bake-batch" {
-                let batch = &mut w.state_mut().asset.bake.batch;
-                let files = [
-                    "sword_low.fbx",
-                    "shield_low.fbx",
-                    "helmet_low.glb",
-                    "boots.obj",
-                ];
-                batch.add(files.iter().map(Into::into).collect());
-                batch.items[0].state = batch::State::Done(1.0);
-                batch.items[1].state = batch::State::Failed(batch::Fault::Unwrap);
-                batch.items[2].state = batch::State::Works(0.4);
-                batch.folder = Some("D:/Game/Textures".into());
-                batch.open = true;
             }
             until(&mut w, |a| a.asset.bake.picture.is_some());
             if name == "bake-light" {
@@ -1444,5 +1421,338 @@ fn the_parameters_fit_a_small_window() {
             .map(|n| format!("{n:?}"))
             .collect();
         assert!(wide.is_empty(), "{wide:#?}");
+    }
+}
+
+/// A pair of files, open on the page of the pipeline.
+fn with_steps(dir: &std::path::Path) -> Harness<'static, PeltItApp> {
+    let mut w = window_in(dir);
+    let pair = ["crate_high.glb", "crate_low.glb"];
+    let pair = pair.map(|name| model_file(dir, "model.glb", name));
+    open(&mut w, pair.to_vec());
+    small_maps(&mut w);
+    w.get_by_label("Pipeline").click();
+    w.run();
+    w
+}
+
+fn ops(w: &Harness<'_, PeltItApp>) -> Vec<peltit_project::Op> {
+    let graph = w.state().asset.history.now();
+    graph.nodes().iter().map(|n| n.op.clone()).collect()
+}
+
+#[test]
+fn steps_are_added_joined_and_run() {
+    use peltit_project::Op;
+    let dir = tempfile::tempdir().unwrap();
+    let mut w = with_steps(dir.path());
+    let before = ops(&w).len();
+    // A step from the list at the left, one undo back and forth.
+    w.get_by_label("Write the maps").click();
+    w.run();
+    assert_eq!(ops(&w).len(), before + 1);
+    w.get_by_label_contains("Undo (").click();
+    w.run();
+    assert_eq!(ops(&w).len(), before);
+    w.get_by_label_contains("Redo (").click();
+    w.run();
+    // Joined from port to port with the mouse.
+    let graph = w.state().asset.history.now();
+    let find = |wanted: fn(&Op) -> bool| graph.nodes().iter().find(|n| wanted(&n.op)).unwrap().id;
+    let bake = find(|op| matches!(op, Op::Bake { .. }));
+    let maps = find(|op| matches!(op, Op::Maps { .. }));
+    w.get_by_label("Show all nodes (F)").click();
+    w.run();
+    let port = |w: &Harness<'_, PeltItApp>, id, right| w.state().pipeline.port(id, right).unwrap();
+    let (from, to) = (port(&w, bake, true), port(&w, maps, false));
+    w.drag_at(from);
+    w.run();
+    w.hover_at(to);
+    w.run();
+    w.drop_at(to);
+    w.run();
+    let joined = w
+        .state()
+        .asset
+        .history
+        .now()
+        .node(maps)
+        .unwrap()
+        .inputs
+        .clone();
+    assert_eq!(joined, [bake.into()]);
+    // The folder, as the dialog of the system would give it.
+    let out = dir.path().join("out");
+    std::fs::create_dir(&out).unwrap();
+    let ctx = w.ctx.clone();
+    w.state_mut()
+        .step_picked(&ctx, vec![out.clone()], asset::Ask::StepFolder(maps));
+    w.run();
+    w.get_by_label("Run").click();
+    w.step();
+    wait(&mut w);
+    let board = w.state().runs.canvas.as_ref().unwrap();
+    assert_eq!(board.outcome, Some(peltit_work::run::Outcome::Done));
+    assert!(!board.files().is_empty() && board.files().iter().all(|f| f.is_file()));
+    // One of them was changed by somebody: it is not replaced unasked.
+    let file = board.files()[0].clone();
+    std::fs::write(&file, "mine").unwrap();
+    w.get_by_label("Run").click();
+    w.step();
+    wait(&mut w);
+    let board = w.state().runs.canvas.as_ref().unwrap();
+    assert_eq!(board.outcome, Some(peltit_work::run::Outcome::Failed));
+    // What was baked before is not baked again.
+    let kept = board.lines[0].states.get(&bake);
+    assert!(
+        matches!(kept, Some(peltit_work::run::State::Done { kept: true, .. })),
+        "{kept:?}"
+    );
+}
+
+#[test]
+fn a_recipe_is_kept_and_used() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut w = with_steps(dir.path());
+    let paths = peltit_settings::Paths::portable_in(dir.path());
+    w.state_mut().paths = Some(paths);
+    w.get_by_label("Save as a recipe").click();
+    w.run();
+    w.get_by_label("Name").focus();
+    w.run();
+    w.get_by_label("Name").type_text("Crates");
+    w.run();
+    w.get_by_label("Save").click();
+    w.run();
+    w.get_by_label("Recipes").click();
+    until(&mut w, |a| a.recipes.entries.len() == 6);
+    w.run_steps(3);
+    let before = ops(&w);
+    w.get_by_label("Use on the asset: Unity URP").click();
+    w.run();
+    assert_ne!(ops(&w), before);
+    let now = w.state().asset.history.now();
+    assert!(now.source(Slot::Low).is_some() && now.source(Slot::High).is_some());
+    assert!(w.state().page == Page::Pipeline);
+    w.get_by_label_contains("Undo (").click();
+    w.run();
+    assert_eq!(ops(&w), before);
+}
+
+#[test]
+fn a_watched_folder_does_what_is_saved_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut w = with_steps(dir.path());
+    let (models, out) = (dir.path().join("models"), dir.path().join("out"));
+    std::fs::create_dir(&models).unwrap();
+    std::fs::create_dir(&out).unwrap();
+    let ctx = w.ctx.clone();
+    let app = w.state_mut();
+    app.page = Page::Batch;
+    app.batch_picked(&ctx, vec![out.clone()], asset::Ask::BatchFolder);
+    app.batch_picked(&ctx, vec![models.clone()], asset::Ask::BatchWatch);
+    w.run();
+    assert!(w.state().batch.is_watching());
+    model_file(&models, "model.glb", "barrel_low.glb");
+    let file = out.join("barrel_Normal.png");
+    until(&mut w, |a| {
+        let first = a.batch.items.first();
+        first.is_some_and(|i| matches!(i.state, batch::State::Done(_)))
+    });
+    assert!(file.is_file());
+}
+
+#[test]
+fn the_pipeline_tour_runs_and_leaves_nothing() {
+    for language in ["en", "ru"] {
+        let mut w = window([1440.0, 900.0], settings(language, "dark"));
+        w.state_mut().start_tour(tour::Course::Pipeline);
+        w.run_steps(40);
+        let folder = w.state().files.as_ref().unwrap().path().to_owned();
+        let step = |w: &Harness<'_, PeltItApp>| w.state().tour.as_ref().map(|t| t.step);
+        assert_eq!(step(&w), Some(0));
+        let tr = Localizer::new(language_of(&settings(language, "dark")));
+        let press = |w: &mut Harness<'_, PeltItApp>, key: &str| {
+            w.get_by_label(&tr.tr(key)).click();
+            w.run_steps(40);
+        };
+        press(&mut w, "page-pipeline");
+        assert_eq!(step(&w), Some(1));
+        let node = w.state().asset.history.now().nodes()[0].id;
+        let at = w.state().pipeline.middle(node).unwrap();
+        w.drag_at(at);
+        w.drop_at(at);
+        w.run_steps(40);
+        assert_eq!(step(&w), Some(2));
+        press(&mut w, "flow-add");
+        // The search has the focus: a name and Enter.
+        w.event(egui::Event::Text(tr.tr("step-retry")));
+        w.run_steps(3);
+        w.key_press(egui::Key::Enter);
+        w.run_steps(40);
+        assert_eq!(step(&w), Some(3));
+        w.get_by_label(&tr.tr("run-start")).click();
+        until(&mut w, |a| a.tour.as_ref().is_some_and(|t| t.step == 4));
+        w.run_steps(40);
+        press(&mut w, "page-recipes");
+        assert_eq!(step(&w), None);
+        assert!(w.state().settings.tours["pipeline"].passed);
+        assert!(!folder.exists() && w.state().runs.canvas.is_none());
+        assert!(w.state().asset.history.now().is_empty());
+    }
+}
+
+/// Two hundred nodes must not slow the canvas down.
+#[test]
+#[ignore = "a measurement"]
+fn a_large_pipeline_is_drawn_fast() {
+    let mut w = window([1920.0, 1080.0], settings("en", "dark"));
+    let app = w.state_mut();
+    app.asset.history.change(|p| {
+        let mut last: Option<u32> = None;
+        for i in 0..200 {
+            let at = [(i % 20) as f32 * 260.0, (i / 20) as f32 * 160.0];
+            let what = peltit_mesh::Repair::default();
+            let id = p.add(peltit_project::Op::Repair { what }, at).unwrap();
+            if let Some(last) = last.replace(id) {
+                p.join(last.into(), id);
+            }
+        }
+    });
+    app.page = Page::Pipeline;
+    w.run();
+    let start = std::time::Instant::now();
+    for i in 0..200 {
+        w.hover_at(egui::pos2(500.0 + i as f32, 400.0));
+        w.step();
+    }
+    let each = start.elapsed().as_secs_f64() * 1000.0 / 200.0;
+    println!("200 nodes: {each:.2} ms per frame");
+}
+
+#[test]
+#[ignore = "draws pictures for a person to look at"]
+fn pipeline_pictures() {
+    let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/pictures");
+    std::fs::create_dir_all(&out).unwrap();
+    let shots = [
+        ("pipe", "ru", "dark", [1440.0, 900.0]),
+        ("pipe", "en", "light", [1440.0, 900.0]),
+        ("pipe-empty", "ru", "light", [1440.0, 900.0]),
+        ("pipe-small", "ru", "dark", [960.0, 600.0]),
+        ("pipe-tour", "ru", "light", [1440.0, 900.0]),
+        ("batch", "ru", "dark", [1440.0, 900.0]),
+        ("batch-empty", "en", "light", [1440.0, 900.0]),
+        ("recipes", "ru", "light", [1440.0, 900.0]),
+        ("recipe-keep", "ru", "dark", [1440.0, 900.0]),
+    ];
+    for (name, language, theme, size) in shots {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = settings(language, theme);
+        let mut w = Harness::builder()
+            .with_size(size)
+            .with_max_steps(30)
+            .wgpu()
+            .build_eframe(|cc| {
+                let mut app = PeltItApp::new(None, settings, None);
+                app.asset.view.render = cc.wgpu_render_state.clone();
+                app
+            });
+        let ctx = w.ctx.clone();
+        w.step();
+        if name == "pipe-tour" {
+            let app = w.state_mut();
+            app.settings
+                .tours
+                .entry("pipeline".into())
+                .or_default()
+                .step = 2;
+            app.start_tour(tour::Course::Pipeline);
+        } else if name.starts_with("pipe") && name != "pipe-empty" {
+            let app = w.state_mut();
+            let folder = dir.path().to_owned();
+            app.asset = sample::baked(app.asset.view.render.clone(), 0);
+            for (name, scene) in [
+                ("ball.glb", sample::large(24)),
+                ("ball_high.glb", sample::large(48)),
+            ] {
+                let scene = &scene.model(Slot::Low).unwrap().scene;
+                peltit_mesh::write::save(&folder.join(name), scene).unwrap();
+            }
+            app.asset.history.change(|p| {
+                for slot in [Slot::Low, Slot::High] {
+                    let mut source = p.source(slot).unwrap();
+                    source.path = folder.join(&source.path);
+                    p.set_source(slot, Some(source));
+                }
+                *p = peltit_work::recipes::known()[0].1.project.clone().filled(p);
+                let mut bake = p.bake().unwrap().clone();
+                bake.size = 512;
+                p.set_bake(Some(bake));
+                let mut how = p.export().unwrap().clone();
+                how.folder = Some(folder.join("Game"));
+                p.set_export(Some(how));
+            });
+            app.page = Page::Pipeline;
+            w.step();
+            let app = w.state_mut();
+            let bake = app.asset.history.now().nodes().iter();
+            let mut bake = bake.filter(|n| matches!(n.op, peltit_project::Op::Bake { .. }));
+            let bake = bake.next().unwrap().id;
+            app.pipeline.chosen.insert(bake);
+            let tr = Localizer::new(language_of(&app.settings));
+            w.get_by_label(&tr.tr("run-start")).click();
+            w.step();
+            wait(&mut w);
+            until(&mut w, |a| a.runs.pictures.is_some());
+        } else if name.starts_with("batch") {
+            let app = w.state_mut();
+            app.asset = sample::baked(app.asset.view.render.clone(), 0);
+            app.page = Page::Batch;
+            if name == "batch" {
+                let pairs = [
+                    ("sword", true),
+                    ("shield", true),
+                    ("helmet", false),
+                    ("boots", false),
+                ];
+                let task = |(name, pair): (&str, bool)| {
+                    let file = |end: &str| format!("D:/Game/Models/{name}_{end}.fbx").into();
+                    let mut models = std::collections::BTreeMap::from([(Slot::Low, file("low"))]);
+                    if pair {
+                        models.insert(Slot::High, file("high"));
+                    }
+                    peltit_work::run::Task {
+                        name: name.into(),
+                        models,
+                        from: None,
+                    }
+                };
+                app.batch.add(pairs.map(task).to_vec());
+                app.batch.folder = Some("D:/Game/Textures".into());
+                app.batch.watched = Some("D:/Game/Models".into());
+                app.batch.items[0].state =
+                    batch::State::Done(vec!["D:/a.png".into(), "D:/b.png".into()]);
+                let fault = peltit_work::run::Fault::Exists("shield_Normal.png".into());
+                app.batch.items[1].state = batch::State::Failed(fault);
+            }
+        } else {
+            let app = w.state_mut();
+            app.page = if name == "pipe-empty" {
+                Page::Pipeline
+            } else {
+                Page::Recipes
+            };
+            if name == "recipe-keep" {
+                app.asset = sample::baked(app.asset.view.render.clone(), 0);
+                app.recipes.keep(app.asset.history.now());
+            }
+        }
+        w.run_steps(40);
+        let _ = &ctx;
+        let image = w.render().unwrap();
+        image
+            .save(out.join(format!("{name}-{language}-{theme}.png")))
+            .unwrap();
     }
 }

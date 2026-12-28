@@ -100,6 +100,11 @@ impl Recipe {
         Self::read(&std::fs::read(path)?, path.parent())
     }
 
+    /// For the clipboard.
+    pub fn to_text(&self) -> String {
+        serde_json::to_string_pretty(self).unwrap_or_default()
+    }
+
     pub fn save(&self, path: &Path) -> Result<(), Error> {
         let text = serde_json::to_vec_pretty(self).map_err(std::io::Error::other)?;
         Ok(replace(path, &text)?)

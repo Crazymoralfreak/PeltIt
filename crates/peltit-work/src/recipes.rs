@@ -107,5 +107,97 @@ pub fn known() -> Vec<(&'static str, Recipe)> {
         let recipe = Recipe::new("From High-Poly", &from_high(preset), &[]);
         out.push(("from-high", recipe));
     }
+    // The canvas arranges them.
+    out.iter_mut().for_each(|r| r.1.project.scatter());
     out
+}
+
+/// The pipeline of a project for many other models: what belongs to its own
+/// Low-Poly is left out, models without a UV get one, and there is a node
+/// that writes.
+pub fn for_many(project: &Project) -> Project {
+    let mut p = Recipe::new("", project, &[Slot::High, Slot::Decals]).project;
+    let find = |p: &Project, wanted: fn(&Op) -> bool| {
+        let node = p.nodes().iter().find(|n| wanted(&n.op));
+        node.map(|n| (n.id, p.main(n)))
+    };
+    let bake = find(&p, |op| matches!(op, Op::Bake { .. }));
+    if let (None, Some((bake, Some(from)))) = (p.uv(), bake) {
+        give_uv(&mut p, from, bake);
+    }
+    if find(&p, |op| !op.gives()).is_none() {
+        let last = p.nodes().iter().rev();
+        let last = last.filter(|n| p.kind(n.id) == Some(peltit_project::Kind::Maps));
+        if let Some(last) = last.map(|n| n.id).next()
+            && let Some(maps) = p.add(Op::Maps { folder: None }, [0.0; 2])
+        {
+            p.join(last.into(), maps);
+        }
+    }
+    p
+}
+
+/// Puts a check between `from` and `to` that unwraps what has no UV.
+fn give_uv(p: &mut Project, from: Wire, to: u32) -> Option<()> {
+    let when = When {
+        what: Measure::NoUv,
+        below: false,
+        limit: 0.0,
+    };
+    let ask = p.add(Op::Check { when }, [0.0; 2])?;
+    let how = peltit_uv::Settings::default();
+    let unwrap = p.add(Op::Unwrap { how }, [0.0; 2])?;
+    let join = p.add(Op::Join, [0.0; 2])?;
+    let no = Wire {
+        node: ask,
+        no: true,
+    };
+    let joints = [
+        (from, ask),
+        (ask.into(), unwrap),
+        (unwrap.into(), join),
+        (no, join),
+        (join.into(), to),
+    ];
+    for (a, b) in joints {
+        p.join(a, b);
+    }
+    Some(())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_project_becomes_a_pipeline_for_many() {
+        let mut p = Project::default();
+        for slot in [Slot::Low, Slot::High] {
+            let source = peltit_project::Source {
+                path: format!("{slot:?}.glb").into(),
+                more: Vec::new(),
+                frame: None,
+                repair: None,
+                reduce: None,
+            };
+            p.set_source(slot, Some(source));
+        }
+        p.set_bake(Some(peltit_bake::Settings::default()));
+        let many = for_many(&p);
+        assert!(many.source(Slot::Low).is_none() && many.source(Slot::High).is_some());
+        let count = |wanted: fn(&Op) -> bool| {
+            let all = many.nodes().iter();
+            all.filter(|n| wanted(&n.op)).count()
+        };
+        assert_eq!(count(|op| matches!(op, Op::Unwrap { .. })), 1);
+        assert_eq!(count(|op| matches!(op, Op::Maps { .. })), 1);
+        let mut all = many.nodes().iter();
+        let bake = all.find(|n| matches!(n.op, Op::Bake { .. })).unwrap();
+        let from = many.main(bake).unwrap().node;
+        assert_eq!(many.node(from).unwrap().op, Op::Join);
+        assert_eq!(bake.inputs.len(), 2);
+        // Twice would be once too often.
+        assert_eq!(for_many(&many).nodes().len(), many.nodes().len());
+    }
 }

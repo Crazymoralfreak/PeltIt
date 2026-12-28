@@ -3,7 +3,7 @@
 //! The graph of a project: the standard chain that the pages change, and
 //! the free form of the canvas. Both work on the same nodes.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use peltit_bake::Settings as Bake;
@@ -92,9 +92,31 @@ pub struct Source {
     pub reduce: Option<u32>,
 }
 
+/// A frame on the canvas with words on it; nodes in it move along.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Note {
+    pub text: String,
+    pub at: [f32; 2],
+    pub size: [f32; 2],
+}
+
+impl Note {
+    /// The smallest a frame can be drawn.
+    pub const LEAST: [f32; 2] = [120.0, 60.0];
+
+    fn is_sound(&self) -> bool {
+        let near = |x: &f32| x.abs() < 1e6;
+        self.at.iter().chain(&self.size).all(near)
+            && self.size.iter().all(|s| *s > 0.0)
+            && self.text.chars().count() <= 2000
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Project {
     pub(crate) nodes: Vec<Node>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<Note>,
 }
 
 impl Op {
@@ -135,7 +157,7 @@ impl Project {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.nodes.is_empty()
+        self.nodes.is_empty() && self.notes.is_empty()
     }
 
     pub fn node(&self, id: u32) -> Option<&Node> {
@@ -293,6 +315,10 @@ impl Project {
         else {
             return None;
         };
+        // A recipe leaves the model open.
+        if path.as_os_str().is_empty() {
+            return None;
+        }
         Some(Source {
             path: path.clone(),
             more: more.clone(),
@@ -590,6 +616,11 @@ impl Project {
         }
     }
 
+    /// Forgets where the nodes were put.
+    pub fn scatter(&mut self) {
+        self.nodes.iter_mut().for_each(|n| n.at = None);
+    }
+
     /// Whether `id` comes before `other` or is it.
     fn leads(&self, id: u32, other: u32) -> bool {
         let mut left = vec![other];
@@ -673,6 +704,63 @@ impl Project {
         self.sort();
     }
 
+    /// These nodes alone, with the joints among them.
+    pub fn copy(&self, ids: &BTreeSet<u32>) -> Self {
+        let mut nodes = self.nodes.clone();
+        nodes.retain(|n| ids.contains(&n.id));
+        for node in &mut nodes {
+            node.inputs.retain(|w| ids.contains(&w.node));
+        }
+        Self {
+            nodes,
+            notes: Vec::new(),
+        }
+    }
+
+    /// Puts the nodes of `other` beside those here, moved by `by`. Tells
+    /// their new numbers by the old ones.
+    pub fn paste(&mut self, other: &Self, by: [f32; 2]) -> BTreeMap<u32, u32> {
+        let mut new = BTreeMap::new();
+        if self.nodes.len() + other.nodes.len() > MOST {
+            return new;
+        }
+        for node in &other.nodes {
+            let to = |w: &Wire| {
+                let node = new.get(&w.node).copied();
+                node.map(|node| Wire { node, no: w.no })
+            };
+            let inputs = node.inputs.iter().filter_map(to).collect();
+            let id = self.push(node.op.clone(), inputs);
+            let at = node.at.unwrap_or_default();
+            self.move_to(id, [at[0] + by[0], at[1] + by[1]]);
+            new.insert(node.id, id);
+        }
+        self.settle();
+        new
+    }
+
+    /// Fills the open models of a recipe with those of `from`. A Low-Poly
+    /// that is to be made simpler may come from its High-Poly.
+    pub fn filled(mut self, from: &Self) -> Self {
+        for slot in Slot::ALL {
+            let [Some(id), _, reduce] = self.chain(slot) else {
+                continue;
+            };
+            let high = || from.source(Slot::High).filter(|_| reduce.is_some());
+            let Some(source) = from.source(slot).or_else(high) else {
+                continue;
+            };
+            if let Some(Op::Model {
+                path, more, frame, ..
+            }) = self.node_mut(id).map(|n| &mut n.op)
+                && path.as_os_str().is_empty()
+            {
+                (*path, *more, *frame) = (source.path, source.more, source.frame);
+            }
+        }
+        self
+    }
+
     /// Changes what a node does; joints that no longer fit are parted.
     pub fn edit(&mut self, id: u32, op: Op) {
         self.set_op(id, op);
@@ -681,6 +769,9 @@ impl Project {
 
     /// Whether the graph makes sense: a file may say anything.
     pub(crate) fn check(&self) -> Result<(), String> {
+        if self.notes.len() > MOST || !self.notes.iter().all(Note::is_sound) {
+            return Err("a frame makes no sense".to_owned());
+        }
         if self.nodes.len() > MOST {
             return Err("there are too many nodes".to_owned());
         }

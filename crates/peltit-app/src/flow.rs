@@ -20,11 +20,10 @@ use peltit_ui_kit::controls::{self, Button};
 use peltit_ui_kit::{Icon, Palette, UNTINTED};
 
 use crate::asset::{Ask, Asset, file_name};
+use crate::canvas::{self, Frame, Mark, SMALL, View, dots, joint, pick, port, whole};
 use crate::dress::{Prepared, flat, prepared};
 use crate::material_card::{channel_name, slider};
-use crate::parameters::row;
 use crate::tour::{self, Target};
-use crate::uv_card::number;
 
 const WIDTH: f32 = 170.0;
 const HEAD: f32 = 28.0;
@@ -32,7 +31,6 @@ const THUMB: f32 = 64.0;
 const SOCKET: f32 = 24.0;
 /// The side of the pictures in pixels.
 const PIXELS: u32 = 96;
-const ZOOM: std::ops::RangeInclusive<f32> = 0.2..=2.0;
 const INSPECTOR: f32 = 240.0;
 /// The most nodes that the canvas lets be added; files may not hold more.
 const MOST: usize = 500;
@@ -49,17 +47,11 @@ struct AddList {
     fresh: bool,
 }
 
-/// Below this zoom the nodes carry no words.
-const SMALL: f32 = 0.4;
-
 pub struct Flow {
-    pan: Vec2,
-    zoom: f32,
+    view: View,
     chosen: BTreeSet<u32>,
     /// The output a joint is pulled from.
     pulled: Option<u32>,
-    /// The corner from which a frame is drawn around nodes.
-    frame: Option<Pos2>,
     list: Option<AddList>,
     /// The material that is on the canvas, to fit another one in.
     of: Option<(usize, String)>,
@@ -78,11 +70,9 @@ impl Flow {
 impl Default for Flow {
     fn default() -> Self {
         Self {
-            pan: Vec2::ZERO,
-            zoom: 1.0,
+            view: View::default(),
             chosen: BTreeSet::new(),
             pulled: None,
-            frame: None,
             list: None,
             of: None,
             thumbs: HashMap::new(),
@@ -305,95 +295,54 @@ fn tone(kind: Option<Kind>, p: &Palette) -> egui::Color32 {
     }
 }
 
-/// The points from the middle of the canvas to the screen and back.
-#[derive(Clone, Copy)]
-struct Frame {
-    start: Vec2,
-    zoom: f32,
+fn node_rect(frame: Frame, node: &Node) -> Rect {
+    frame.rect(node.at, vec2(WIDTH, height(&node.op)))
 }
 
-impl Frame {
-    fn pos(self, at: [f32; 2]) -> Pos2 {
-        (self.start + Vec2::from(at) * self.zoom).to_pos2()
-    }
+fn input_at(frame: Frame, node: &Node, i: usize) -> Pos2 {
+    let y = HEAD + 12.0 + (i as f32 + 0.5) * SOCKET;
+    frame.pos([node.at[0], node.at[1] + y])
+}
 
-    fn back(self, at: Pos2) -> [f32; 2] {
-        ((at.to_vec2() - self.start) / self.zoom).into()
-    }
-
-    fn node(self, node: &Node) -> Rect {
-        let size = vec2(WIDTH, height(&node.op)) * self.zoom;
-        Rect::from_min_size(self.pos(node.at), size)
-    }
-
-    fn input(self, node: &Node, i: usize) -> Pos2 {
-        let y = HEAD + 12.0 + (i as f32 + 0.5) * SOCKET;
-        self.pos([node.at[0], node.at[1] + y])
-    }
-
-    fn output(self, node: &Node) -> Pos2 {
-        let y = HEAD + 6.0 + THUMB / 2.0;
-        self.pos([node.at[0] + WIDTH, node.at[1] + y])
-    }
+fn output_at(frame: Frame, node: &Node) -> Pos2 {
+    let y = HEAD + 6.0 + THUMB / 2.0;
+    frame.pos([node.at[0] + WIDTH, node.at[1] + y])
 }
 
 fn bounds(graph: &Graph) -> Option<Rect> {
-    let one = Frame {
-        start: Vec2::ZERO,
-        zoom: 1.0,
-    };
-    graph.nodes.iter().map(|n| one.node(n)).reduce(Rect::union)
+    let nodes = graph.nodes.iter();
+    nodes
+        .map(|n| node_rect(Frame::PLAIN, n))
+        .reduce(Rect::union)
 }
 
-fn joint(painter: &egui::Painter, from: Pos2, to: Pos2, stroke: Stroke) {
-    let bend = ((to.x - from.x).abs() * 0.5).clamp(24.0, 160.0);
-    let points = [from, from + vec2(bend, 0.0), to - vec2(bend, 0.0), to];
-    let line = egui::epaint::CubicBezierShape::from_points_stroke(
-        points,
-        false,
-        stroke.color.gamma_multiply(0.0),
-        stroke,
-    );
-    painter.add(line);
-}
-
-/// Shapes tell the kinds apart as well as colours do.
-fn port(painter: &egui::Painter, at: Pos2, kind: Option<Kind>, full: bool, zoom: f32, p: &Palette) {
-    let r = 5.5 * zoom.max(0.6);
+fn draw_socket(
+    painter: &egui::Painter,
+    at: Pos2,
+    kind: Option<Kind>,
+    full: bool,
+    zoom: f32,
+    p: &Palette,
+) {
     let ink = tone(kind, p);
-    let fill = if full { ink } else { p.surface_raised };
-    let line = Stroke::new(1.5, ink);
-    match kind {
-        Some(Kind::Color) => {
-            let square = Rect::from_center_size(at, Vec2::splat(r * 1.8));
-            painter.rect(square, 1.0, fill, line, StrokeKind::Middle);
-        }
-        Some(Kind::Normal) => {
-            let r = r * 1.25;
-            let points = vec![
-                at - vec2(0.0, r),
-                at + vec2(r, 0.0),
-                at + vec2(0.0, r),
-                at - vec2(r, 0.0),
-            ];
-            painter.add(egui::Shape::convex_polygon(points, fill, line));
-        }
-        _ => {
-            painter.circle(at, r, fill, line);
-        }
-    }
+    let mark = match kind {
+        Some(Kind::Color) => Mark::Square,
+        Some(Kind::Normal) => Mark::Diamond,
+        _ => Mark::Round,
+    };
+    port(
+        painter,
+        at,
+        mark,
+        ink,
+        if full { ink } else { p.surface_raised },
+        zoom,
+    );
 }
 
 impl Flow {
     fn fit(&mut self, graph: &Graph, room: Rect) {
-        let Some(all) = bounds(graph) else {
-            return;
-        };
-        // The tools lie along the top.
-        let size = room.size() - vec2(0.0, 48.0);
-        let zoom = (size / (all.size() + Vec2::splat(40.0))).min_elem();
-        self.zoom = zoom.clamp(*ZOOM.start(), 1.0);
-        self.pan = size / 2.0 + vec2(0.0, 48.0) - all.center().to_vec2() * self.zoom;
+        self.view.fit(bounds(graph), room);
     }
 
     /// Asks for the small pictures once something has changed.
@@ -490,53 +439,27 @@ impl Flow {
         });
         tour::mark(&ground, Target::Flow);
         self.steer(ui, room, &ground);
-        let frame = Frame {
-            start: room.min.to_vec2() + self.pan,
-            zoom: self.zoom,
-        };
+        let frame = self.view.frame(room);
         let painter = ui.painter_at(room);
         painter.rect_filled(room, 0.0, p.surface_sunken);
         dots(&painter, room, frame, &p);
 
         let kinds = graph.kinds().unwrap_or_default();
         self.nodes(ui, room, frame, graph, &kinds, tr);
-        self.minimap(ui, room, graph, &p);
+        let nodes = graph.nodes.iter().map(|n| {
+            let on = self.chosen.contains(&n.id);
+            let ink = if on { p.accent } else { p.text_muted };
+            (node_rect(Frame::PLAIN, n), ink)
+        });
+        self.view.minimap(ui, room, bounds(graph), nodes, &p);
         self.tools(ui, room, frame, asset, graph, tr);
         self.keys(ui, room, graph);
         self.add_list(ui, room, frame, asset, graph, tr);
     }
 
-    /// Moves and scales the canvas, and draws a frame around nodes.
     fn steer(&mut self, ui: &Ui, room: Rect, ground: &egui::Response) {
-        let (zoom, scroll, shift, at, hand) = ui.input(|i| {
-            (
-                i.zoom_delta(),
-                i.smooth_scroll_delta(),
-                i.modifiers.shift,
-                i.pointer.hover_pos(),
-                i.pointer.middle_down(),
-            )
-        });
         let over = ui.rect_contains_pointer(room) && self.list.is_none();
-        if let Some(at) = at.filter(|_| over) {
-            // The wheel scales, as in other programs with nodes.
-            let zoom = zoom * (scroll.y * 0.002).exp();
-            if zoom != 1.0 {
-                let new = (self.zoom * zoom).clamp(*ZOOM.start(), *ZOOM.end());
-                let middle = at - room.min;
-                self.pan = middle - (middle - self.pan) * (new / self.zoom);
-                self.zoom = new;
-            }
-            if hand {
-                self.pan += ui.input(|i| i.pointer.delta());
-            }
-        }
-        if ground.drag_started_by(egui::PointerButton::Primary) && shift {
-            self.frame = ui.input(|i| i.pointer.press_origin());
-        }
-        if ground.dragged_by(egui::PointerButton::Primary) && self.frame.is_none() {
-            self.pan += ground.drag_delta();
-        }
+        self.view.steer(ui, room, ground, over);
         if ground.clicked() {
             self.chosen.clear();
         }
@@ -573,7 +496,7 @@ impl Flow {
                 let Some(from) = from.and_then(|f| graph.node(f)) else {
                     continue;
                 };
-                let (a, b) = (frame.output(from), frame.input(node, i));
+                let (a, b) = (output_at(frame, from), input_at(frame, node, i));
                 if !Rect::from_two_pos(a, b).expand(160.0).intersects(room) {
                     continue;
                 }
@@ -587,7 +510,7 @@ impl Flow {
         let pointer = ui.input(|i| i.pointer.interact_pos());
         let mut raised = None;
         for node in &old.nodes {
-            let rect = frame.node(node);
+            let rect = node_rect(frame, node);
             if !rect.expand(12.0).intersects(room) {
                 continue;
             }
@@ -607,7 +530,7 @@ impl Flow {
                 raised = Some(node.id);
             }
             if body.dragged_by(egui::PointerButton::Primary) {
-                let by = body.drag_delta() / self.zoom;
+                let by = body.drag_delta() / self.view.zoom;
                 for moved in &mut graph.nodes {
                     if self.chosen.contains(&moved.id) {
                         moved.at[0] += by.x;
@@ -617,7 +540,7 @@ impl Flow {
             }
             self.paint_node(&painter, frame, node, &title, on, &body, &p, tr);
             self.ports(ui, room, frame, node, graph, kinds, tr);
-            if self.zoom < SMALL {
+            if self.view.zoom < SMALL {
                 body.on_hover_text(title);
             }
         }
@@ -627,23 +550,10 @@ impl Flow {
             graph.nodes.push(node);
         }
         self.pull(ui, room, frame, graph, kinds, pointer, &p);
-        if let (Some(from), Some(to)) = (self.frame, pointer) {
-            let area = Rect::from_two_pos(from, to);
-            painter.rect(
-                area,
-                2.0,
-                p.accent.gamma_multiply(0.12),
-                Stroke::new(1.0, p.accent),
-                StrokeKind::Inside,
-            );
-            if !ui.input(|i| i.pointer.primary_down()) {
-                let inside = graph
-                    .nodes
-                    .iter()
-                    .filter(|n| area.intersects(frame.node(n)));
-                self.chosen = inside.map(|n| n.id).collect();
-                self.frame = None;
-            }
+        if let Some(area) = self.view.catch(ui, &painter, &p) {
+            let nodes = graph.nodes.iter();
+            let inside = nodes.filter(|n| area.intersects(node_rect(frame, n)));
+            self.chosen = inside.map(|n| n.id).collect();
         }
     }
 
@@ -659,7 +569,7 @@ impl Flow {
         p: &Palette,
         tr: &Localizer,
     ) {
-        let (rect, zoom) = (frame.node(node), frame.zoom);
+        let (rect, zoom) = (node_rect(frame, node), frame.zoom);
         let line = if on || body.has_focus() {
             Stroke::new(2.0, p.accent)
         } else if body.hovered() {
@@ -692,14 +602,12 @@ impl Flow {
         icon(&node.op).paint(painter, mark, p.text_muted);
         let write = |at: Pos2, text: &str, size: f32, ink, width: f32| {
             let font = FontId::proportional(size * zoom);
-            let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, ink);
-            job.wrap = egui::text::TextWrapping::truncate_at_width(width * zoom);
-            painter.galley(at, painter.layout_job(job), ink);
+            canvas::write(painter, at, text, font, ink, width * zoom, false);
         };
         let at = rect.min + vec2(30.0, 7.0) * zoom;
         write(at, title, 12.5, p.text, WIDTH - 40.0);
         for i in 0..node.inputs.len() {
-            let at = frame.input(node, i) + vec2(12.0, -7.0) * zoom;
+            let at = input_at(frame, node, i) + vec2(12.0, -7.0) * zoom;
             let room = WIDTH - THUMB - 32.0;
             write(at, &socket_name(&node.op, i, tr), 11.0, p.text_muted, room);
         }
@@ -720,9 +628,9 @@ impl Flow {
         let painter = ui.painter_at(room);
         let reach = Vec2::splat(22.0);
         for (i, socket) in node.op.sockets().iter().enumerate() {
-            let at = frame.input(node, i);
+            let at = input_at(frame, node, i);
             let from = node.inputs.get(i).copied().flatten();
-            port(&painter, at, socket.kind, from.is_some(), frame.zoom, &p);
+            draw_socket(&painter, at, socket.kind, from.is_some(), frame.zoom, &p);
             if !room.contains(at) {
                 continue;
             }
@@ -741,8 +649,8 @@ impl Flow {
         if matches!(node.op, Op::Output { .. }) {
             return;
         }
-        let at = frame.output(node);
-        port(
+        let at = output_at(frame, node);
+        draw_socket(
             &painter,
             at,
             kinds.get(&node.id).copied(),
@@ -776,12 +684,12 @@ impl Flow {
         let (Some(from), Some(at)) = (self.pulled, pointer) else {
             return;
         };
-        let Some(start) = graph.node(from).map(|n| frame.output(n)) else {
+        let Some(start) = graph.node(from).map(|n| output_at(frame, n)) else {
             self.pulled = None;
             return;
         };
         let target = target(graph, frame, from, at);
-        let end = target.and_then(|(id, i)| graph.node(id).map(|n| frame.input(n, i)));
+        let end = target.and_then(|(id, i)| graph.node(id).map(|n| input_at(frame, n, i)));
         let ink = tone(kinds.get(&from).copied(), p);
         let painter = ui.painter_at(room);
         joint(&painter, start, end.unwrap_or(at), Stroke::new(2.5, ink));
@@ -792,57 +700,13 @@ impl Flow {
             return;
         }
         self.pulled = None;
-        let over = graph.nodes.iter().any(|n| frame.node(n).contains(at));
+        let over = graph.nodes.iter().any(|n| node_rect(frame, n).contains(at));
         match target {
             Some((to, i)) => {
                 let _ = graph.join(Some(from), to, i);
             }
             None if !over && room.contains(at) => self.open_list(at, Some(from)),
             None => {}
-        }
-    }
-
-    fn minimap(&mut self, ui: &mut Ui, room: Rect, graph: &Graph, p: &Palette) {
-        let Some(all) = bounds(graph).filter(|_| room.width() > 520.0 && room.height() > 260.0)
-        else {
-            return;
-        };
-        let place = Rect::from_min_size(room.max - vec2(172.0, 122.0), vec2(160.0, 110.0));
-        let seen = Rect::from_min_size((-self.pan / self.zoom).to_pos2(), room.size() / self.zoom);
-        // It is of no use while everything is seen.
-        if seen.contains_rect(all) {
-            return;
-        }
-        let world = all.union(seen).expand(20.0);
-        let scale = (place.size() / world.size()).min_elem();
-        let to = |r: Rect| {
-            let start = place.center() + (r.min - world.center()) * scale;
-            Rect::from_min_size(start, r.size() * scale)
-        };
-        let painter = ui.painter_at(place);
-        painter.rect(
-            place,
-            6.0,
-            p.surface_raised.gamma_multiply(0.94),
-            Stroke::new(1.0, p.border),
-            StrokeKind::Inside,
-        );
-        let one = Frame {
-            start: Vec2::ZERO,
-            zoom: 1.0,
-        };
-        for node in &graph.nodes {
-            let on = self.chosen.contains(&node.id);
-            let ink = if on { p.accent } else { p.text_muted };
-            painter.rect_filled(to(one.node(node)), 1.0, ink);
-        }
-        let line = Stroke::new(1.5, p.accent);
-        painter.rect_stroke(to(seen), 2.0, line, StrokeKind::Inside);
-        let id = ui.scope_id().with("minimap");
-        let response = ui.interact(place, id, Sense::click_and_drag());
-        if let Some(at) = response.interact_pointer_pos() {
-            let middle = world.center() + (at - place.center()) / scale;
-            self.pan = room.size() / 2.0 - middle.to_vec2() * self.zoom;
         }
     }
 
@@ -1068,67 +932,15 @@ fn target(graph: &Graph, frame: Frame, from: u32, at: Pos2) -> Option<(u32, usiz
     };
     for node in graph.nodes.iter().rev() {
         let mut sockets = 0..node.inputs.len();
-        if let Some(i) = sockets.find(|i| frame.input(node, *i).distance(at) < 14.0) {
+        if let Some(i) = sockets.find(|i| input_at(frame, node, *i).distance(at) < 14.0) {
             return fits(node.id, i).then_some((node.id, i));
         }
-        if frame.node(node).contains(at) {
+        if node_rect(frame, node).contains(at) {
             let free = (0..node.inputs.len()).filter(|i| node.inputs[*i].is_none());
             return free.map(|i| (node.id, i)).find(|(id, i)| fits(*id, *i));
         }
     }
     None
-}
-
-fn dots(painter: &egui::Painter, room: Rect, frame: Frame, p: &Palette) {
-    let mut step = 24.0 * frame.zoom;
-    while step < 16.0 {
-        step *= 2.0;
-    }
-    let first = |start: f32, low: f32| low + (start - low).rem_euclid(step);
-    let ink = p.border.gamma_multiply(0.7);
-    let mut mesh = egui::Mesh::default();
-    let mut y = first(frame.start.y, room.top());
-    while y < room.bottom() {
-        let mut x = first(frame.start.x, room.left());
-        while x < room.right() {
-            let dot = Rect::from_center_size(pos2(x, y), Vec2::splat(1.5));
-            mesh.add_colored_rect(dot, ink);
-            x += step;
-        }
-        y += step;
-    }
-    painter.add(mesh);
-}
-
-/// A button with what is chosen that opens the others.
-fn pick<T: Copy + PartialEq>(
-    ui: &mut Ui,
-    label: &str,
-    now: &mut T,
-    all: &[T],
-    name: impl Fn(T) -> String,
-) {
-    row(ui, |ui| {
-        controls::hint(ui, label);
-        let button = ui.add(Button::new(name(*now)).icon(Icon::DOWN));
-        egui::Popup::menu(&button).show(|ui| {
-            ui.set_width(200.0);
-            for one in all {
-                if controls::menu_item(ui, &name(*one), one == now).clicked() {
-                    *now = *one;
-                }
-            }
-        });
-    });
-}
-
-fn whole(ui: &mut Ui, label: &str, now: &mut u32, most: u32) {
-    row(ui, |ui| {
-        let range = 1.0..=f64::from(most);
-        if let Some(n) = number(ui, label, f64::from(*now), range, 0) {
-            *now = n.round() as u32;
-        }
-    });
 }
 
 fn share(ui: &mut Ui, label: &str, now: &mut f32) {

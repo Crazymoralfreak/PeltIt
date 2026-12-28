@@ -46,4 +46,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), ver
 - Textures as PNG, TGA, TIFF, EXR and DDS packed with BC7, BC5 and BC4.
 - Exported files that follow every change, and dragging them out of the window on Windows and macOS.
 - A guided tour and a help article on the export.
+- The page “Pipeline”: the steps of an asset as nodes, with checks, retries, folders, frames with notes, stops, running from any step, and a trace with times. What has not changed is not done again.
+- Batch: the same steps for many models, pairs found by name, and a watched folder.
+- Recipes: pipelines without the user's files, ready ones for the engines and one's own in `.peltrecipe` files.
+- Command line: `bake`, `unwrap`, `texture`, `pack`, `export`, `run`, `recipes` and `info`, with `--json` and exit codes.
+- A guided tour of the pipeline and help articles on it and on the command line.
 - Installers, portable archives, SBOM and `latest.json` are built by the release workflow.

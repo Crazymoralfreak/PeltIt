@@ -75,8 +75,10 @@ pub fn show(ui: &mut Ui, asset: &mut Asset, tr: &Localizer) {
     results(ui, asset, tr);
     ui.separator();
     let mut new = settings.clone();
-    cuts(ui, asset, tr, &mut new);
-    map(ui, asset, tr, &mut new);
+    cuts(ui, asset.has_file_uv(), tr, &mut new);
+    // A little less than what fills the map: that surely fits.
+    let density = asset.uv.done.as_ref().map(|d| d.layout.density * 0.95);
+    map(ui, density, tr, &mut new);
     if new != settings {
         asset.change_uv(|s| {
             // Only what these controls hold: seams and edits stay with `s`.
@@ -163,7 +165,8 @@ fn results(ui: &mut Ui, asset: &Asset, tr: &Localizer) {
     }
 }
 
-fn cuts(ui: &mut Ui, asset: &Asset, tr: &Localizer, new: &mut Settings) {
+/// `file_uv`: the model may bring a UV of its own.
+pub fn cuts(ui: &mut Ui, file_uv: bool, tr: &Localizer, new: &mut Settings) {
     controls::hint(ui, &tr.tr("uv-cut-by"));
     let sharp = match new.cut {
         Cut::Auto { sharp, .. } => sharp,
@@ -182,7 +185,7 @@ fn cuts(ui: &mut Ui, asset: &Asset, tr: &Localizer, new: &mut Settings) {
             let _ = choice(ui, &tr.tr("uv-by-hand"), true);
         }
         let kept = matches!(new.cut, Cut::Keep { .. });
-        if asset.has_file_uv() && choice(ui, &tr.tr("uv-of-file"), kept) && !kept {
+        if file_uv && choice(ui, &tr.tr("uv-of-file"), kept) && !kept {
             new.cut = Cut::Keep { pack: false };
         }
     });
@@ -213,7 +216,8 @@ fn cuts(ui: &mut Ui, asset: &Asset, tr: &Localizer, new: &mut Settings) {
     });
 }
 
-fn map(ui: &mut Ui, asset: &Asset, tr: &Localizer, new: &mut Settings) {
+/// `density`: the first proposal for one of its own.
+pub fn map(ui: &mut Ui, density: Option<f32>, tr: &Localizer, new: &mut Settings) {
     row(ui, |ui| {
         let sizes = [512, 1024, 2048, 4096, 8192, 16384];
         if let Some(size) = chooser(ui, &tr.tr("uv-size"), new.size, &sizes) {
@@ -242,9 +246,7 @@ fn map(ui: &mut Ui, asset: &Asset, tr: &Localizer, new: &mut Settings) {
     });
     let mut own = new.density.is_some();
     if controls::toggle(ui, &mut own, &tr.tr("uv-own-density")).changed() {
-        let now = asset.uv.done.as_ref().map_or(1000.0, |d| d.layout.density);
-        // A little less than what fills the map: that surely fits.
-        new.density = own.then_some((now * 0.95).max(1.0).floor());
+        new.density = own.then_some(density.unwrap_or(1000.0).max(1.0).floor());
     }
     if let Some(density) = &mut new.density {
         row(ui, |ui| {

@@ -19,4 +19,7 @@ Manual checks before the release, on top of CI. Each stage of [docs/PLAN.md](doc
 - [ ] The export opens in Unreal with its script, in Unity by itself and in Godot, with the material on the model and the relief the right way out.
 - [ ] Models and textures are dragged from the export dialog to the Content Browser and to a folder; the window takes clicks as before afterwards.
 - [ ] With the updates on, a changed material appears in the engine by itself.
+- [ ] On the pipeline page nodes are dragged from the list, joined, framed and run with the mouse only; the wheel zooms to the pointer.
+- [ ] A model saved by Blender into the watched folder is baked by itself; an idle watch takes no processor time.
+- [ ] `peltit info` and `peltit run` print into PowerShell, cmd and a pipe with the released program; Ctrl+C ends `--watch`.
 - [ ] With a broken graphics driver the window opens with software rendering.
