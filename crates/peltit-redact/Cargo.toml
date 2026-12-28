@@ -12,4 +12,5 @@ publish = false
 workspace = true
 
 [dependencies]
-regex = "1.13.2"
+# Letters of all languages in user names, but not the tables of scripts.
+regex = { version = "1.13.2", default-features = false, features = ["std", "unicode-case", "unicode-perl"] }

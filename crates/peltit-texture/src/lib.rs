@@ -3,11 +3,18 @@
 //! Images of PeltIt. Every image is kept with 16 bits in a channel, so that
 //! nothing is lost between baking, changing and writing.
 
+mod field;
+pub mod normals;
+pub mod pack;
+pub mod photo;
+
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
 use glam::{Vec2, Vec4};
 use rayon::prelude::*;
+
+pub use field::Field;
 
 /// The longest side of an image that is read or made.
 pub const MAX_SIDE: u32 = 16384;
@@ -245,6 +252,10 @@ impl Image {
         (w, h, out)
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod maps_tests;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]

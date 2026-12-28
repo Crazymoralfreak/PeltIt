@@ -3610,6 +3610,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "peltit-graph"
+version = "0.0.1"
+dependencies = [
+ "glam 0.34.4",
+ "peltit-texture",
+ "rayon",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.27",
+]
+
+[[package]]
 name = "peltit-help"
 version = "0.0.1"
 
@@ -3733,6 +3746,7 @@ dependencies = [
  "image",
  "png",
  "rayon",
+ "serde",
  "tempfile",
  "thiserror 2.0.27",
 ]

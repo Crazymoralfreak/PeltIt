@@ -29,6 +29,10 @@ debug = false
 # few cores of CI. Overflow checks and debug assertions stay on.
 [profile.dev.package.peltit-bake]
 opt-level = 2
+[profile.dev.package.peltit-graph]
+opt-level = 2
+[profile.dev.package.peltit-texture]
+opt-level = 2
 [profile.dev.package.obvhs]
 opt-level = 2
 [profile.dev.package.glam]
@@ -39,7 +43,9 @@ opt-level = 2
 [profile.release]
 # One broken file must not take the program down: jobs catch panics.
 panic = "unwind"
-lto = "thin"
+# 1 MB smaller than "thin", but minutes slower to build. To measure something
+# here, set CARGO_PROFILE_RELEASE_LTO=thin.
+lto = "fat"
 codegen-units = 1
 strip = "debuginfo"
 
