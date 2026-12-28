@@ -11,6 +11,7 @@ use peltit_settings::{Permit, Server};
 use serde_json::{Value, json};
 
 use super::*;
+use crate::assistant_setup::SetupNews;
 
 /// A language model that says these things in turn, and lists `small` and
 /// `large`. What it is asked comes out of the receiver.
@@ -245,7 +246,11 @@ fn the_model_is_chosen_from_what_the_server_has() {
     w.run_steps(2);
     w.get_by_label("Keep the key").click();
     w.run_steps(2);
-    wait(&mut w);
+    until(&mut w, |a| a.assistant.setup.has_key());
+    // An answer from before it was kept comes late.
+    let late = SetupNews::Key("127.0.0.1".into(), Ok(false));
+    let ctx = w.ctx.clone();
+    w.state_mut().take_setup(&ctx, late);
     w.run_steps(2);
     w.get_by_label("Remove the key");
     let kept = serde_json::to_string(&w.state().settings).unwrap();

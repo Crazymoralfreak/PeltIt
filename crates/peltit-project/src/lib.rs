@@ -12,6 +12,7 @@
 mod file;
 mod graph;
 mod history;
+mod json;
 mod recipe;
 
 use std::collections::BTreeMap;
@@ -28,6 +29,7 @@ use serde::{Deserialize, Serialize};
 pub use file::{Error, Loaded, load, paths, read, save, write};
 pub use graph::{BRANCHES, Kind, MOST, Node, Note, Project, Source, Wire};
 pub use history::History;
+pub use json::{from_value, value_of};
 pub use recipe::{RECIPE, Recipe};
 
 /// The version of the file. It grows when an older PeltIt could not read

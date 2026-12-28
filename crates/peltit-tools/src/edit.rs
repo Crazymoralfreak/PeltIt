@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use peltit_project::{Measure, Op, Project, Slot, When, Wire};
+use peltit_project::{Measure, Op, Project, Slot, When, Wire, from_value, value_of};
 use peltit_work::plan::Shelves;
 use peltit_work::tell::op_name;
 use serde::Deserialize;
@@ -153,7 +153,7 @@ pub fn kinds() -> Vec<(Op, &'static str)> {
 
 /// The usual values of a kind. What can say much is only named.
 pub fn usual(op: &Op) -> Value {
-    let mut value = serde_json::to_value(op).unwrap_or_default();
+    let mut value = value_of(op);
     if matches!(op, Op::Export { .. }) {
         value["preset"] = json!("Unreal Engine 5");
         value["folder"] = json!(null);
@@ -182,7 +182,7 @@ fn says_nothing(value: &Value) -> bool {
 /// Puts `values` over those of `base`, and names become what they stand for.
 fn changed(base: &Op, values: &Map<String, Value>, shelves: &Shelves) -> Result<Op, Refusal> {
     let kind = op_name(base);
-    let mut whole = serde_json::to_value(base).map_err(|e| wrong(e.to_string()))?;
+    let mut whole = value_of(base);
     for (key, value) in values {
         if key == "op" {
             return Err(wrong("the kind of a node cannot change; add another one"));
@@ -190,13 +190,13 @@ fn changed(base: &Op, values: &Map<String, Value>, shelves: &Shelves) -> Result<
         let value = match (kind.as_str(), key.as_str(), value) {
             ("export", "preset", Value::String(name)) => {
                 let preset = shelves.preset(name).map_err(wrong)?;
-                serde_json::to_value(preset).map_err(|e| wrong(e.to_string()))?
+                value_of(&preset)
             }
             ("material", "layers", Value::Array(layers)) => {
                 let layers = layers.iter().map(|layer| match layer {
                     Value::String(name) => {
                         let worn = shelves.material(name).map_err(wrong)?;
-                        serde_json::to_value(worn).map_err(|e| wrong(e.to_string()))
+                        Ok(value_of(&worn))
                     }
                     other => Ok(other.clone()),
                 });
@@ -206,9 +206,9 @@ fn changed(base: &Op, values: &Map<String, Value>, shelves: &Shelves) -> Result<
         };
         whole[key] = value;
     }
-    let op: Op = serde_json::from_value(whole).map_err(|e| wrong(format!("{kind}: {e}")))?;
+    let op: Op = from_value(&whole).map_err(|e| wrong(format!("{kind}: {e}")))?;
     // A misspelt name would be passed over in silence.
-    let after = serde_json::to_value(&op).map_err(|e| wrong(e.to_string()))?;
+    let after = value_of(&op);
     let known = usual(&op);
     let lost = values.iter().find(|(key, value)| {
         after.get(key.as_str()).is_none()
@@ -360,7 +360,7 @@ fn step(
 /// written out they would fill its memory.
 pub fn shown(graph: &Project) -> Value {
     let nodes = graph.nodes().iter().map(|node| {
-        let mut value = serde_json::to_value(node).unwrap_or_default();
+        let mut value = value_of(node);
         if let Some(preset) = value.get_mut("preset") {
             *preset = preset["name"].clone();
         }

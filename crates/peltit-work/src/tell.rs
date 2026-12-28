@@ -22,7 +22,7 @@ pub struct Told<'a> {
 }
 
 pub fn op_name(op: &Op) -> String {
-    let value = serde_json::to_value(op).unwrap_or_default();
+    let value = peltit_project::value_of(op);
     value["op"].as_str().unwrap_or_default().to_owned()
 }
 

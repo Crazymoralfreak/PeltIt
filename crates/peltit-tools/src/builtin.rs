@@ -187,7 +187,7 @@ pub fn specs(window: bool) -> Vec<Spec> {
 }
 
 fn read<T: DeserializeOwned>(arguments: &Value) -> Result<T, Refusal> {
-    serde_json::from_value(arguments.clone())
+    peltit_project::from_value(arguments)
         .map_err(|e| Refusal::new("arguments", format!("the arguments make no sense: {e}")))
 }
 

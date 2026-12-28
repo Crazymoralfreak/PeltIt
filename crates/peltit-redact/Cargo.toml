@@ -12,5 +12,6 @@ publish = false
 workspace = true
 
 [dependencies]
-# Letters of all languages in user names, but not the tables of scripts.
-regex = { version = "1.13.2", default-features = false, features = ["std", "unicode-case", "unicode-perl"] }
+# A megabyte smaller than `regex`. It knows the case of ASCII letters only,
+# so names of people and folders are found by our own code.
+regex-lite = "0.1.9"

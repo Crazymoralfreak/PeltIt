@@ -18,7 +18,7 @@
 
 use std::sync::OnceLock;
 
-use regex::Regex;
+use regex_lite::Regex;
 
 /// What a replaced key or token becomes.
 pub const SECRET: &str = "<secret>";
@@ -81,10 +81,8 @@ impl Redactor {
         if let Some(home) = &self.home {
             out = replace_path_prefix(&out, home);
         }
-        if let Some(user) = &self.user
-            && let Ok(re) = Regex::new(&format!(r"(?i)\b{}\b", regex::escape(user)))
-        {
-            out = re.replace_all(&out, USER).into_owned();
+        if let Some(user) = &self.user {
+            out = replace_any_case(&out, user, USER, true);
         }
         out
     }
@@ -97,12 +95,53 @@ fn replace_path_prefix(text: &str, home: &str) -> String {
     let back = home.replace('/', "\\");
     let mut out = text.to_owned();
     for variant in [home.to_owned(), forward, back] {
-        let pattern = format!("(?i){}", regex::escape(&variant));
-        if let Ok(re) = Regex::new(&pattern) {
-            out = re.replace_all(&out, "~").into_owned();
+        out = replace_any_case(&out, &variant, "~", false);
+    }
+    out
+}
+
+/// Replaces `what` in any letter case of any language; with `alone`, only
+/// where it is not a part of a longer word.
+fn replace_any_case(text: &str, what: &str, by: &str, alone: bool) -> String {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let starts = what.chars().next().is_some_and(word);
+    let ends = what.chars().next_back().is_some_and(word);
+    let mut out = String::with_capacity(text.len());
+    let (mut rest, mut before) = (text, None);
+    while let Some(first) = rest.chars().next() {
+        let fits = !(alone && starts && before.is_some_and(word));
+        let after = if fits {
+            after_any_case(rest, what)
+        } else {
+            None
+        };
+        let after = after.filter(|a| !(alone && ends && a.chars().next().is_some_and(word)));
+        if let Some(after) = after {
+            out.push_str(by);
+            before = what.chars().next_back();
+            rest = after;
+        } else {
+            out.push(first);
+            before = Some(first);
+            rest = &rest[first.len_utf8()..];
         }
     }
     out
+}
+
+/// What follows `what` at the start of `text`, whatever the letter case.
+fn after_any_case<'a>(text: &'a str, what: &str) -> Option<&'a str> {
+    let mut there = text.chars();
+    for wanted in what.chars() {
+        let found = there.next()?;
+        let same = found == wanted
+            || found.to_lowercase().eq(wanted.to_lowercase())
+            || found.to_uppercase().eq(wanted.to_uppercase());
+        if !same {
+            return None;
+        }
+    }
+    (!what.is_empty()).then_some(there.as_str())
 }
 
 fn rules() -> &'static [(Regex, &'static str)] {
@@ -174,6 +213,24 @@ mod tests {
         assert_eq!(r.redact("Dmitryenko"), "Dmitryenko");
         let unix = Redactor::new(Some("/home/ann/".into()), Some("ann".into()));
         assert_eq!(unix.redact("/home/ann/.config/x"), "~/.config/x");
+    }
+
+    #[test]
+    fn names_in_other_alphabets() {
+        let r = Redactor::new(Some(r"C:\Users\Жанна Ё".into()), Some("Жанна Ё".into()));
+        assert_eq!(r.redact(r"c:\users\ЖАННА ё\x.fbx"), r"~\x.fbx");
+        assert_eq!(r.redact("C:/Users/жанна ё/x.fbx"), "~/x.fbx");
+        assert_eq!(r.redact("вошла жАННА ё."), "вошла <user>.");
+        assert_eq!(
+            r.redact("Жанна Ёлкина, СуперЖанна Ё"),
+            "Жанна Ёлкина, СуперЖанна Ё"
+        );
+        let greek = Redactor::new(None, Some("Νίκος".into()));
+        assert_eq!(greek.redact("ΝΊΚΟΣ, νίκος"), "<user>, <user>");
+        // Twice in a row, and at both ends.
+        let ann = Redactor::new(None, Some("ann".into()));
+        assert_eq!(ann.redact("Ann ann-ANN"), "<user> <user>-<user>");
+        assert_eq!(ann.redact(""), "");
     }
 
     #[test]

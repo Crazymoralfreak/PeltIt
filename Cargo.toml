@@ -51,6 +51,7 @@ strip = "debuginfo"
 
 # The budget is 25 MB. Code around the window is made small; what draws,
 # reads and computes is made fast.
+# wgpu is small too: 1.1 MB less, and frames took as long as before.
 [profile.release.package."*"]
 opt-level = "s"
 [profile.release.package.ecolor]
@@ -113,12 +114,6 @@ opt-level = 3
 opt-level = 3
 [profile.release.package.crossbeam-deque]
 opt-level = 3
-[profile.release.package.wgpu]
-opt-level = 3
-[profile.release.package.wgpu-core]
-opt-level = 3
-[profile.release.package.wgpu-hal]
-opt-level = 3
 [profile.release.package.smallvec]
 opt-level = 3
 [profile.release.package.obvhs]
@@ -150,4 +145,14 @@ opt-level = "s"
 [profile.release.package.peltit-redact]
 opt-level = "s"
 [profile.release.package.peltit-update]
+opt-level = "s"
+[profile.release.package.peltit-cli]
+opt-level = "s"
+[profile.release.package.peltit-engines]
+opt-level = "s"
+[profile.release.package.peltit-mcp]
+opt-level = "s"
+[profile.release.package.peltit-tools]
+opt-level = "s"
+[profile.release.package.peltit-work]
 opt-level = "s"

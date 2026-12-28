@@ -31,8 +31,10 @@ const LOCAL: [(&str, &str); 2] = [
 ];
 
 pub enum SetupNews {
-    /// Whether there is a key for a host.
+    /// Whether there is a key for a host, as it was found.
     Key(String, Result<bool, SecretError>),
+    /// The key of a host is kept, or removed.
+    KeyKept(String, Result<bool, SecretError>),
     Models(String, Result<Vec<String>, ChatFault>),
     Joined(String, Result<(), Fault>),
     /// The secrets of a server are kept, now it may be used.
@@ -71,6 +73,10 @@ pub struct Setup {
 impl Setup {
     pub fn is_settled(&self) -> bool {
         self.joining.is_empty() && self.models.as_ref().is_none_or(|m| m.1.is_some())
+    }
+
+    pub fn has_key(&self) -> bool {
+        self.has_key.as_ref().is_some_and(|k| k.1 == Some(true))
     }
 }
 
@@ -451,7 +457,7 @@ impl PeltItApp {
                 Some(key) => secrets.set(&id, key.trim()),
                 None => secrets.delete(&id),
             };
-            News::Setup(SetupNews::Key(host, done.map(|()| key.is_some())))
+            News::Setup(SetupNews::KeyKept(host, done.map(|()| key.is_some())))
         });
     }
 
@@ -620,11 +626,17 @@ impl PeltItApp {
         let setup = &mut self.assistant.setup;
         match news {
             SetupNews::Key(host, Ok(there)) => {
+                // A slow answer must not hide a key that was kept meanwhile.
+                if let Some(key) = setup.has_key.as_mut().filter(|k| k.0 == host) {
+                    key.1.get_or_insert(there);
+                }
+            }
+            SetupNews::KeyKept(host, Ok(there)) => {
                 if let Some(key) = setup.has_key.as_mut().filter(|k| k.0 == host) {
                     key.1 = Some(there);
                 }
             }
-            SetupNews::Key(_, Err(e)) => {
+            SetupNews::Key(_, Err(e)) | SetupNews::KeyKept(_, Err(e)) => {
                 let text = keyring(&self.tr, &e);
                 self.say(Level::Error, text);
             }
