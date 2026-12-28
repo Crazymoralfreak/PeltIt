@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use glam::{Vec2, Vec3};
-use peltit_texture::{Error, Field, Image, normals, photo, unit};
+use peltit_texture::{Error, Field, Image, normals, pack, photo, unit};
 use rayon::prelude::*;
 
 use crate::noise::{chance, perlin, points, simplex};
@@ -207,6 +207,12 @@ impl Engine {
                 let file = resized(&*self.file(path)?, size);
                 match kind {
                     ImageKind::Grey => grey(&file).image(),
+                    ImageKind::Red => pack::channel(&file, 0),
+                    ImageKind::Green => pack::channel(&file, 1),
+                    ImageKind::Blue => pack::channel(&file, 2),
+                    ImageKind::Alpha if file.channels == 4 => pack::channel(&file, 3),
+                    // Without alpha an image is whole everywhere.
+                    ImageKind::Alpha => filled(size, &[1.0]),
                     ImageKind::Color | ImageKind::NormalGl => with_channels(&file, 3),
                     ImageKind::NormalDx => normals::flipped(&with_channels(&file, 3)),
                 }

@@ -3,7 +3,7 @@
 //! glTF and GLB. The numbers are read here, not by the `gltf` crate: a
 //! damaged file must give an error, and quantised meshes must work.
 
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 
 use base64::Engine;
 use glam::{Mat4, Vec2, Vec3};
@@ -18,11 +18,8 @@ use crate::{Error, Joint, MAX_COUNT, Morph, Note, Part, Scene, damaged, read_fil
 /// are handled here.
 const FINE: [&str; 2] = ["KHR_mesh_quantization", "KHR_texture_transform"];
 
-pub fn parse(
-    bytes: &[u8],
-    folder: Option<&Path>,
-    cancelled: &dyn Fn() -> bool,
-) -> Result<Scene, Error> {
+/// The checked description, and the binary part of a GLB.
+pub(crate) fn open(bytes: &[u8]) -> Result<(gltf::Document, Option<Vec<u8>>), Error> {
     let bad = |e: gltf::Error| damaged(e.to_string());
     // The crate takes 12 from this length without a look at it.
     if let Some(length) = bytes
@@ -69,7 +66,15 @@ pub fn parse(
     if let Some(wrong) = wrong {
         return Err(wrong);
     }
-    let document = gltf::Document::from_json_without_validation(json);
+    Ok((gltf::Document::from_json_without_validation(json), blob))
+}
+
+pub fn parse(
+    bytes: &[u8],
+    folder: Option<&Path>,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Scene, Error> {
+    let (document, blob) = open(bytes)?;
     let buffers = buffers(&document, blob, folder)?;
     let mut scene = Scene {
         materials: document
@@ -137,7 +142,25 @@ fn shape_names(mesh: &gltf::Mesh<'_>) -> Vec<String> {
     names
 }
 
-fn buffers(
+/// The path of a file that a model names.
+pub(crate) fn beside(uri: &str, folder: Option<&Path>) -> Result<PathBuf, Error> {
+    // Some Windows programs write their own slashes; they part folders on
+    // every system, so the rule below is one.
+    let name = decode_uri(uri).replace('\\', "/");
+    let path = Path::new(&name);
+    // Only files beside the model: a path of a stranger must not reach into
+    // other folders or the network.
+    let inside = path
+        .components()
+        .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
+        && !name.contains(':');
+    match folder {
+        Some(folder) if inside => Ok(folder.join(path)),
+        _ => Err(damaged(format!("the file {name} is not beside it"))),
+    }
+}
+
+pub(crate) fn buffers(
     document: &gltf::Document,
     mut blob: Option<Vec<u8>>,
     folder: Option<&Path>,
@@ -155,22 +178,7 @@ fn buffers(
                         .decode(text)
                         .map_err(|e| damaged(e.to_string()))?
                 }
-                None => {
-                    // Some Windows programs write their own slashes; they part
-                    // folders on every system, so the rule below is one.
-                    let name = decode_uri(uri).replace('\\', "/");
-                    let path = Path::new(&name);
-                    // Only files beside the model: a path of a stranger must
-                    // not reach into other folders or the network.
-                    let inside = path
-                        .components()
-                        .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
-                        && !name.contains(':');
-                    match folder {
-                        Some(folder) if inside => read_file(&folder.join(path))?,
-                        _ => return Err(damaged(format!("the buffer {name} is not beside it"))),
-                    }
-                }
+                None => read_file(&beside(uri, folder)?)?,
             },
         };
         if data.len() < buffer.length() {
@@ -599,7 +607,7 @@ fn raw(
 }
 
 /// `count` elements of a view; an error when they lie outside of it.
-fn slice<'a>(
+pub(crate) fn slice<'a>(
     view: &gltf::buffer::View<'_>,
     buffers: &'a [Vec<u8>],
     offset: usize,

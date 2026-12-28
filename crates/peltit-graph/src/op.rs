@@ -212,13 +212,22 @@ pub enum ImageKind {
     Grey,
     NormalGl,
     NormalDx,
+    /// One channel of a packed image.
+    Red,
+    Green,
+    Blue,
+    Alpha,
 }
 
 impl ImageKind {
     fn kind(self) -> Kind {
         match self {
             ImageKind::Color => Kind::Color,
-            ImageKind::Grey => Kind::Grey,
+            ImageKind::Grey
+            | ImageKind::Red
+            | ImageKind::Green
+            | ImageKind::Blue
+            | ImageKind::Alpha => Kind::Grey,
             ImageKind::NormalGl | ImageKind::NormalDx => Kind::Normal,
         }
     }

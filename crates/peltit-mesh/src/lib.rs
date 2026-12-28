@@ -8,6 +8,7 @@
 
 mod check;
 mod gltf_file;
+pub mod gltf_materials;
 mod repair;
 mod simplify;
 mod stl;

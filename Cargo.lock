@@ -3637,6 +3637,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "peltit-material"
+version = "0.0.1"
+dependencies = [
+ "glam 0.34.4",
+ "peltit-graph",
+ "peltit-mesh",
+ "peltit-texture",
+ "rayon",
+ "roxmltree",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.27",
+ "zip",
+]
+
+[[package]]
 name = "peltit-mesh"
 version = "0.0.1"
 dependencies = [

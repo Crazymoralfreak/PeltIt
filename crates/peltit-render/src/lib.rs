@@ -4,9 +4,11 @@
 //! the window shows as a picture.
 
 pub mod camera;
+mod light;
 mod surface;
 mod viewport;
 
 pub use camera::{Camera, StandardView};
+pub use light::Place;
 pub use surface::{Hit, Surface, pick};
-pub use viewport::{Coat, Line, Look, Shading, Skin, View, Viewport};
+pub use viewport::{Coat, LAYERS, Line, Look, Shading, Skin, View, Viewport};

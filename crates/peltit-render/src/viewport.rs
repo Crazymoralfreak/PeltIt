@@ -7,6 +7,7 @@ use rayon::prelude::*;
 use wgpu::util::DeviceExt as _;
 
 use crate::camera::{Camera, Projection};
+use crate::light::{Light, Place};
 use crate::surface::{Surface, Vertex};
 
 /// Drawn as sRGB, so colours are blended in linear light.
@@ -26,15 +27,18 @@ pub enum Shading {
     Facing,
     /// With the skin, see [`Viewport::set_skin`].
     Skin,
+    /// As a material in the light of a [`Place`]; without one, as clay.
+    Material,
 }
 
 impl Shading {
-    pub const ALL: [Shading; 5] = [
+    pub const ALL: [Shading; 6] = [
         Shading::Plain,
         Shading::Normals,
         Shading::Checker,
         Shading::Facing,
         Shading::Skin,
+        Shading::Material,
     ];
 }
 
@@ -48,6 +52,11 @@ pub struct Look {
     pub shading: Shading,
     pub wires: bool,
     pub grid: bool,
+    pub place: Place,
+    /// How far the light is turned around the model.
+    pub turn: f32,
+    /// Left of this share of the width the model is drawn as clay.
+    pub split: Option<f32>,
 }
 
 /// All that a frame depends on; the same view is not drawn twice.
@@ -92,6 +101,8 @@ struct Uniforms {
     seam: [f32; 4],
     pointed: [f32; 4],
     skin: [f32; 4],
+    split: [f32; 4],
+    light: Light,
 }
 
 /// How a skin is shown.
@@ -101,7 +112,12 @@ pub enum Coat {
     Flat,
     /// A normal map in tangent space.
     Normal { flip_y: bool },
+    /// [`LAYERS`] images for each tile: the colour; AO, roughness and metal
+    /// in red, green and blue; the normals; what shines by itself.
+    Material { flip_y: bool },
 }
+
+pub const LAYERS: usize = 4;
 
 /// Square images to put on the model, one for each tile of UDIM.
 pub struct Skin {
@@ -115,7 +131,15 @@ impl Skin {
     /// `tiles`: RGBA of `size` × `size`. Slow for large ones.
     pub fn new(coat: Coat, size: u32, tiles: Vec<Vec<u8>>) -> Option<Self> {
         let whole = |t: &Vec<u8>| t.len() == size as usize * size as usize * 4;
-        if size == 0 || tiles.is_empty() || !tiles.iter().all(whole) {
+        let layers = match coat {
+            Coat::Material { .. } => LAYERS,
+            _ => 1,
+        };
+        if size == 0
+            || !tiles.len().is_multiple_of(layers)
+            || tiles.is_empty()
+            || !tiles.iter().all(whole)
+        {
             return None;
         }
         let tiles = tiles.into_iter().map(|tile| {
@@ -450,6 +474,11 @@ impl Viewport {
         let (kind, flip) = match skin.coat {
             Coat::Flat => (1.0, 0.0),
             Coat::Normal { flip_y } => (2.0, f32::from(flip_y)),
+            Coat::Material { flip_y } => (3.0, f32::from(flip_y)),
+        };
+        let count = match skin.coat {
+            Coat::Material { .. } => count / LAYERS as u32,
+            _ => count,
         };
         self.skin = [kind, count as f32, flip, 0.0];
     }
@@ -700,5 +729,12 @@ fn uniforms(view: &View, size: [u32; 2], skin: [f32; 4]) -> Uniforms {
         seam: colour(view.look.seam),
         pointed: colour(view.look.pointed),
         skin,
+        split: [
+            view.look.split.unwrap_or(0.0) * size[0] as f32,
+            f32::from(view.look.split.is_some()),
+            0.0,
+            0.0,
+        ],
+        light: view.look.place.light(view.look.turn),
     }
 }
