@@ -22,6 +22,7 @@ pub enum Course {
     Import,
     Uv,
     Bake,
+    Material,
 }
 
 impl Course {
@@ -32,6 +33,7 @@ impl Course {
             Course::Import => "import",
             Course::Uv => "uv",
             Course::Bake => "bake",
+            Course::Material => "material",
         }
     }
 
@@ -41,6 +43,7 @@ impl Course {
             Course::Import => &IMPORT,
             Course::Uv => &UV,
             Course::Bake => &BAKE,
+            Course::Material => &MATERIAL,
         }
     }
 }
@@ -101,6 +104,13 @@ enum Done {
     Painted,
     Baked,
     NormalShown,
+    Dressed,
+    /// Another light, or the line between before and after.
+    Lit,
+    Tuned,
+    NodeChosen,
+    /// The button was pressed; the tour writes nothing.
+    TexturesAsked,
 }
 
 /// One step of a tour.
@@ -174,6 +184,15 @@ const BAKE: [Step; 7] = [
     on_asset(Target::View, Done::Painted),
     on_asset(Target::Bake, Done::Baked),
     on_asset(Target::Maps, Done::NormalShown),
+];
+
+/// The ball without a material.
+const MATERIAL: [Step; 5] = [
+    on_asset(Target::Shelf, Done::Dressed),
+    on_asset(Target::Light, Done::Lit),
+    on_asset(Target::MaterialCard, Done::Tuned),
+    on_asset(Target::Flow, Done::NodeChosen),
+    on_asset(Target::WriteTextures, Done::TexturesAsked),
 ];
 
 /// What the user had open while a tour shows a model of its own.
@@ -259,6 +278,8 @@ pub struct Tour {
     /// The theme and layout when the step began.
     before: (String, String),
     /// The size of the hint, known after it was drawn once.
+    /// The material as the step found it.
+    graph: Option<peltit_graph::Graph>,
     hint: Vec2,
 }
 
@@ -312,9 +333,12 @@ impl PeltItApp {
             let asset = match course {
                 Course::Uv => sample::unwrapped(render, step),
                 Course::Bake => sample::baked(render, step),
+                Course::Material => sample::dressed(render, step),
                 _ => sample::asset(render, step),
             };
             let asset = std::mem::replace(&mut self.asset, asset);
+            // A node may be chosen from before.
+            self.flow = crate::flow::Flow::default();
             if self.stash.is_none() {
                 self.stash = Some(Stash {
                     asset,
@@ -323,6 +347,7 @@ impl PeltItApp {
                 match course {
                     Course::Uv => self.layouts.choose(Preset::Uv.id()),
                     Course::Bake => self.layouts.choose(Preset::Baking.id()),
+                    Course::Material => self.layouts.choose(Preset::Materials.id()),
                     _ => {}
                 }
             }
@@ -341,6 +366,10 @@ impl PeltItApp {
             course,
             step,
             before: (self.settings.theme.clone(), self.layouts.chosen.clone()),
+            graph: {
+                let worn = self.asset.history.now().materials().first();
+                worn.map(|w| crate::dress::flat(&w.graph))
+            },
             hint: vec2(HINT_WIDTH, 150.0),
         });
     }
@@ -428,8 +457,29 @@ impl PeltItApp {
             }
             Done::Baked => still && asset.fitting().is_some_and(|d| !d.draft),
             Done::NormalShown => skin && asset.bake.shown == normal,
+            Done::Dressed => !asset.worn().is_empty(),
+            Done::Lit => {
+                let view = &asset.view;
+                view.split.is_some() || view.place != peltit_render::Place::default()
+            }
+            Done::Tuned => {
+                // Once the slider is let go.
+                let worn = asset.history.now().materials().first();
+                worn.is_some_and(|w| {
+                    let new =
+                        peltit_project::Worn::new(String::new(), w.graph.clone(), w.on.clone());
+                    let moved = (w.times, w.offset) != (new.times, new.offset);
+                    let graph = tour.graph.as_ref() != Some(&crate::dress::flat(&w.graph));
+                    moved || !w.adjust.is_empty() || graph
+                })
+            }
+            Done::NodeChosen => self.flow.has_chosen(),
+            Done::TexturesAsked => asset.ask == Some(crate::asset::Ask::Textures),
         };
         if done {
+            if step.done == Done::TexturesAsked {
+                self.asset.ask = None;
+            }
             self.enter_step(course, at + 1, false);
             ctx.request_repaint();
             return;

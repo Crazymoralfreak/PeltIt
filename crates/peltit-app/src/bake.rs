@@ -1054,6 +1054,9 @@ impl PeltItApp {
             | Ask::MaterialFolder
             | Ask::Photo
             | Ask::SubstanceTool
+            | Ask::NormalMap
+            | Ask::NormalDetail
+            | Ask::NormalAs
             | Ask::MaterialAs => {}
         }
     }

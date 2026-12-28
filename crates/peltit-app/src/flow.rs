@@ -49,6 +49,9 @@ struct AddList {
     fresh: bool,
 }
 
+/// Below this zoom the nodes carry no words.
+const SMALL: f32 = 0.4;
+
 pub struct Flow {
     pan: Vec2,
     zoom: f32,
@@ -64,6 +67,12 @@ pub struct Flow {
     drawn: Option<Drawn>,
     asked: Option<Drawn>,
     news: (Sender<Thumbs>, Receiver<Thumbs>),
+}
+
+impl Flow {
+    pub fn has_chosen(&self) -> bool {
+        !self.chosen.is_empty()
+    }
 }
 
 impl Default for Flow {
@@ -608,6 +617,9 @@ impl Flow {
             }
             self.paint_node(&painter, frame, node, &title, on, &body, &p, tr);
             self.ports(ui, room, frame, node, graph, kinds, tr);
+            if self.zoom < SMALL {
+                body.on_hover_text(title);
+            }
         }
         // The one that was touched last lies above the others.
         if let Some(at) = raised.and_then(|id| graph.nodes.iter().position(|n| n.id == id)) {
@@ -669,8 +681,11 @@ impl Flow {
                 painter.rect_filled(thumb, 2.0, p.surface_sunken);
             }
         }
-        // Words that small could not be read.
-        if zoom < 0.4 {
+        // Words that small could not be read: a sign, and the name in a tip.
+        if zoom < SMALL {
+            let mark = pos2((rect.left() + thumb.left()) / 2.0, rect.center().y);
+            let mark = Rect::from_center_size(mark, Vec2::splat(16.0));
+            icon(&node.op).paint(painter, mark, p.text_muted);
             return;
         }
         let mark = Rect::from_min_size(rect.min + vec2(9.0, 7.0) * zoom, Vec2::splat(15.0 * zoom));

@@ -21,6 +21,7 @@ use crate::PeltItApp;
 use crate::asset::{Asset, Model, News, file_name};
 use crate::bake::{Finished, Overwrite, own_file};
 use crate::journal::Level as Weight;
+use crate::unpack::{Unpack, unpacked};
 
 /// The side of the maps on the screen, and of those while a slider moves.
 const SHOWN: u32 = 2048;
@@ -85,6 +86,8 @@ pub struct Dress {
     /// Where a node for an image goes on the canvas.
     pub image_at: [f32; 2],
     pub writing: bool,
+    /// The look into the packed images, while it is open.
+    pub unpack: Option<Unpack>,
     /// One to put into the library.
     pub keep: Option<peltit_material::Draft>,
 }
@@ -619,6 +622,40 @@ fn texture_files(
     let all = tiles.iter();
     all.flat_map(|t| parts.iter().map(move |p| one(*t, &p.0)))
         .collect()
+}
+
+impl Asset {
+    /// Packs small maps of the first tile, and shows what is in them.
+    pub fn look_into(&mut self, ctx: &egui::Context) {
+        let (Some(mut order), Some(low)) = (self.wanted(), self.low().cloned()) else {
+            return;
+        };
+        order.size = crate::unpack::SIDE;
+        let bake = self.fitting().cloned();
+        let schemes = self.history.now().textures().packed;
+        let to = Arc::default();
+        self.dress.unpack = Some(Unpack(Arc::clone(&to)));
+        let wake = ctx.clone();
+        std::thread::spawn(move || {
+            let work = || {
+                let mut shop = Workshop::default();
+                let mut out = None;
+                let bake = bake.as_deref();
+                let go_on = || true;
+                let mut take = |_, maps: Maps| {
+                    if out.is_none() {
+                        out = Some(unpacked(&schemes, &maps)?);
+                    }
+                    Ok(())
+                };
+                count(&order, &low.scene, bake, &mut shop, &go_on, &mut take)?;
+                out.ok_or(Fault::Internal)
+            };
+            let parts = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work));
+            crate::unpack::answer(&to, parts.unwrap_or(Err(Fault::Internal)));
+            wake.request_repaint();
+        });
+    }
 }
 
 impl PeltItApp {

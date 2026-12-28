@@ -238,6 +238,10 @@ pub enum Ask {
     SubstanceTool,
     /// Where to write the material that is picked in the library.
     MaterialAs,
+    /// A normal map for the tool, one to lay on it, and where to write it.
+    NormalMap,
+    NormalDetail,
+    NormalAs,
     /// An image for a node, or for a new one on the canvas.
     NodeImage(Option<u32>),
     /// An image for a channel of the picked material on the model.
@@ -762,6 +766,11 @@ impl PeltItApp {
                     files,
                     ask @ (Ask::Materials | Ask::MaterialFolder | Ask::Photo | Ask::MaterialAs),
                 ) => self.shelf.picked(ctx, files, ask),
+                News::Picked(files, ask @ (Ask::NormalMap | Ask::NormalDetail | Ask::NormalAs)) => {
+                    if let Some(file) = files.into_iter().next() {
+                        self.normal_picked(ctx, file, ask);
+                    }
+                }
                 News::Picked(files, Ask::SubstanceTool) => {
                     self.settings.substance = files.into_iter().next();
                 }
@@ -1014,13 +1023,20 @@ impl PeltItApp {
             });
             return;
         }
-        if ask == Ask::MaterialAs {
-            let name = self.shelf.picked_name(&self.tr).unwrap_or_default();
-            let file = dialog
-                .set_title(self.tr.tr("shelf-export"))
-                .set_file_name(format!("{name}.peltmat"))
-                .add_filter("PeltIt", &["peltmat"])
-                .save_file();
+        if matches!(ask, Ask::MaterialAs | Ask::NormalAs) {
+            let dialog = if ask == Ask::NormalAs {
+                dialog
+                    .set_title(self.tr.tr("normals-save"))
+                    .set_file_name(self.normal_name())
+                    .add_filter("PNG", &["png"])
+            } else {
+                let name = self.shelf.picked_name(&self.tr).unwrap_or_default();
+                dialog
+                    .set_title(self.tr.tr("shelf-export"))
+                    .set_file_name(format!("{name}.peltmat"))
+                    .add_filter("PeltIt", &["peltmat"])
+            };
+            let file = dialog.save_file();
             std::thread::spawn(move || {
                 if let Some(file) = pollster::block_on(file) {
                     let _ = send.send(News::Picked(vec![file.path().to_owned()], ask));
@@ -1035,6 +1051,8 @@ impl PeltItApp {
                 | Ask::DecalColor
                 | Ask::DecalNormal
                 | Ask::Photo
+                | Ask::NormalMap
+                | Ask::NormalDetail
                 | Ask::ChannelImage(_)
                 | Ask::NodeImage(_)
         );

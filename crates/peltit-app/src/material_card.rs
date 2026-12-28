@@ -46,6 +46,14 @@ fn place_name(on: &Area, tr: &Localizer) -> String {
 
 /// A slider with its name before it.
 pub fn slider(ui: &mut Ui, name: &str, value: &mut f32, range: RangeInclusive<f32>) -> bool {
+    // The name stays on the line of its slider.
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let ink = controls::palette(ui).text;
+    let words = ui.painter().layout_no_wrap(name.to_owned(), font, ink);
+    let needed = words.size().x + ui.spacing().slider_width + 80.0;
+    if ui.layout().main_wrap() && ui.available_size_before_wrap().x < needed {
+        ui.end_row();
+    }
     let label = controls::hint(ui, name).id;
     let slider = egui::Slider::new(value, range).max_decimals(2);
     ui.add(slider).labelled_by(label).changed()
@@ -372,6 +380,11 @@ fn textures(ui: &mut Ui, asset: &mut Asset, tr: &Localizer) {
         controls::toggle(ui, &mut how.flip_y, &tr.tr("textures-directx"));
         controls::hint(ui, &tr.tr("textures-packed"));
         packed(ui, &mut how, tr);
+        let button = Button::new(tr.tr("unpack-open")).icon(Icon::SEARCH);
+        let any = !how.packed.is_empty() && how == before;
+        if ui.add_enabled(any, button).clicked() {
+            asset.look_into(ui.ctx());
+        }
     });
     if how != before {
         asset.history.change(|p| p.set_textures(how));
@@ -478,9 +491,8 @@ fn packed(ui: &mut Ui, how: &mut Textures, tr: &Localizer) {
     ui.data_mut(|d| d.insert_temp(id, name));
 }
 
-/// What one channel of a packing of one's own holds.
-fn own_fill(ui: &mut Ui, letter: &str, fill: &mut Fill, tr: &Localizer) {
-    let name = |f: &Fill| match f {
+pub fn fill_name(fill: &Fill, tr: &Localizer) -> String {
+    match fill {
         Fill::Map { channel, invert } => {
             let name = channel_name(*channel, tr);
             if *invert {
@@ -491,7 +503,12 @@ fn own_fill(ui: &mut Ui, letter: &str, fill: &mut Fill, tr: &Localizer) {
         }
         Fill::Value { value } if *value > 0.5 => tr.tr("textures-white"),
         Fill::Value { .. } => tr.tr("textures-black"),
-    };
+    }
+}
+
+/// What one channel of a packing of one's own holds.
+fn own_fill(ui: &mut Ui, letter: &str, fill: &mut Fill, tr: &Localizer) {
+    let name = |f: &Fill| fill_name(f, tr);
     let button = Button::new(format!("{letter}: {}", name(fill))).icon(Icon::DOWN);
     let button = ui.add(button);
     egui::Popup::menu(&button).show(|ui| {

@@ -433,6 +433,7 @@ impl Shelf {
                         Ask::MaterialFolder,
                     ),
                     (Icon::IMAGE, tr.tr("shelf-import-photo"), Ask::Photo),
+                    (Icon::IMAGE, tr.tr("normals-title"), Ask::NormalMap),
                 ] {
                     if controls::menu_action(ui, icon, &name, "").clicked() {
                         asset.ask = Some(ask);

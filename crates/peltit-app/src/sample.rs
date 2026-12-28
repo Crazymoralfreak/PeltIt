@@ -188,6 +188,16 @@ pub fn baked(render: Option<RenderState>, step: usize) -> Asset {
     asset
 }
 
+/// The asset as `step` of the tour of materials finds it.
+pub fn dressed(render: Option<RenderState>, step: usize) -> Asset {
+    let mut asset = start(render, ball(ROWS, true));
+    if step >= 1 {
+        let graph = peltit_material::builtin(peltit_material::Builtin::Rust);
+        asset.put_on("Rust".to_owned(), graph, peltit_project::Area::All);
+    }
+    asset
+}
+
 /// The asset as `step` of the tour of the import finds it.
 pub fn asset(render: Option<RenderState>, step: usize) -> Asset {
     let mut asset = start(render, ball(ROWS, false));

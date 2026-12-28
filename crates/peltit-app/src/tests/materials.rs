@@ -232,6 +232,11 @@ fn material_pictures() {
         ("material-light", "en", "light"),
         ("material-graph", "en", "dark"),
         ("material-split", "ru", "light"),
+        ("material-packing", "en", "light"),
+        ("material-normals", "ru", "dark"),
+        ("material-tour", "ru", "light"),
+        ("material-substance", "en", "dark"),
+        ("material-compare", "ru", "dark"),
     ] {
         let settings = settings(language, theme);
         let mut w = Harness::builder()
@@ -257,8 +262,55 @@ fn material_pictures() {
             app.asset.view.place = peltit_render::Place::Outdoor;
         }
         dressed(&mut w);
-        if name == "material-graph" {
-            w.state_mut().flow.choose_first();
+        let ctx = w.ctx.clone();
+        let app = w.state_mut();
+        match name {
+            "material-graph" => app.flow.choose_first(),
+            "material-packing" => {
+                let how = Textures {
+                    packed: Scheme::known()[..4].to_vec(),
+                    ..Default::default()
+                };
+                app.asset.history.change(|p| p.set_textures(how));
+                app.asset.look_into(&ctx);
+            }
+            "material-normals" => {
+                let map = app
+                    .asset
+                    .bake
+                    .done
+                    .as_ref()
+                    .unwrap()
+                    .baked(0)
+                    .unwrap()
+                    .tiles[0]
+                    .map(&peltit_bake::Key::Map(peltit_bake::Map::Normal))
+                    .unwrap()
+                    .clone();
+                let file = out.join("ball_normal.png");
+                map.write_png(&file, true).unwrap();
+                app.normal_picked(&ctx, file, crate::asset::Ask::NormalMap);
+            }
+            "material-tour" => app.start_tour(tour::Course::Material),
+            "material-substance" => {
+                app.shelf.dialog =
+                    Some(crate::shelf_dialogs::Dialog::substance("Wood.sbsar".into()));
+            }
+            "material-compare" => {
+                app.layouts.choose(layout::Preset::Baking.id());
+                app.asset.bake.keep();
+                app.asset.change_bake(|s| {
+                    s.reach = None;
+                    s.samples = 1;
+                    s.flip_y = true;
+                });
+                app.asset.start_bake(false);
+                w.step();
+                until(&mut w, |a| a.asset.bake.progress().is_none());
+                w.run_steps(3);
+                until(&mut w, |a| a.asset.bake.kept_picture.is_some());
+            }
+            _ => {}
         }
         for _ in 0..200 {
             std::thread::sleep(std::time::Duration::from_millis(10));
@@ -299,4 +351,85 @@ fn two_bakes_are_compared() {
     w.get_by_label("Stop comparing").click();
     w.run();
     assert!(w.state().asset.bake.kept.is_none());
+}
+
+#[test]
+fn the_material_tour_leaves_the_project_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    for language in ["en", "ru"] {
+        let mut w = window([1000.0, 640.0], settings(language, "light"));
+        let shelf = dir.path().join(language);
+        w.state_mut().shelf.open(shelf);
+        w.state_mut().start_tour(tour::Course::Material);
+        w.run_steps(4);
+        for step in 0..5 {
+            assert_eq!(w.state().tour.as_ref().unwrap().step, step);
+            let target = w.state().tour.as_ref().unwrap().target().unwrap();
+            let rect = tour::last_place(&w.ctx, target).unwrap();
+            assert!(w.ctx.content_rect().intersects(rect), "{target:?} {rect}");
+            match step {
+                0 => {
+                    let graph = builtin(Builtin::Rust);
+                    let asset = &mut w.state_mut().asset;
+                    asset.put_on("Rust".into(), graph, Area::All);
+                }
+                1 => w.state_mut().asset.view.split = Some(0.5),
+                2 => w.state_mut().asset.change_worn(|l| l[0].times = [2, 2]),
+                3 => w.state_mut().flow.choose_first(),
+                _ => {
+                    // The light still moves to its place.
+                    w.run_steps(40);
+                    let rect = tour::last_place(&w.ctx, target).unwrap();
+                    click(&mut w, rect.center());
+                }
+            }
+            settle(&mut w);
+        }
+        assert!(w.state().tour.is_none() && w.state().stash.is_none());
+        assert!(w.state().settings.tours["material"].passed);
+        assert!(w.state().asset.history.now().is_empty());
+        assert!(w.state().asset.ask.is_none());
+    }
+}
+
+/// The packed image is looked into, and a normal map is turned.
+#[test]
+fn packing_is_checked_and_normals_are_edited() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut w = crate_in(dir.path());
+    let ctx = w.ctx.clone();
+    w.state_mut().asset.look_into(&ctx);
+    w.step();
+    until(&mut w, |a| {
+        a.asset.dress.unpack.as_ref().is_some_and(|u| u.is_ready())
+    });
+    w.run_steps(3);
+    w.get_by_label("Packing check");
+    w.get_by_label("Matches the maps");
+    w.get_by_label("G: Roughness");
+    w.state_mut().asset.dress.unpack = None;
+
+    let file = dir.path().join("stone_normal.png");
+    let mut map = Image::new(16, 16, 3);
+    for pixel in map.data.chunks_mut(3) {
+        pixel.copy_from_slice(&[32768, 45000, 60000]);
+    }
+    map.write_png(&file, true).unwrap();
+    let ask = crate::asset::Ask::NormalMap;
+    w.state_mut().normal_picked(&ctx, file, ask);
+    w.step();
+    until(&mut w, |a| a.normals.as_ref().is_some_and(|n| n.is_ready()));
+    w.run_steps(3);
+    let name = "Turn the green channel: DirectX ↔ OpenGL";
+    w.get_by_label(name).scroll_to_me();
+    w.run_steps(30);
+    w.get_by_label(name).click();
+    w.run_steps(3);
+    let to = dir.path().join("turned");
+    let ask = crate::asset::Ask::NormalAs;
+    w.state_mut().normal_picked(&ctx, to, ask);
+    let made = dir.path().join("turned.png");
+    until(&mut w, |_| Image::read(&made).is_ok());
+    assert!(Image::read(&made).unwrap().data[1] < 32768);
+    assert!(w.state().normals.is_none());
 }

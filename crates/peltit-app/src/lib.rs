@@ -18,6 +18,7 @@ mod layout;
 mod maps_view;
 mod material_card;
 mod measure;
+mod normal_tool;
 mod pages;
 mod parameters;
 mod project;
@@ -28,6 +29,7 @@ mod shelf;
 mod shelf_dialogs;
 mod toast;
 mod tour;
+mod unpack;
 mod unwrap;
 mod updates;
 mod uv_card;
@@ -124,6 +126,7 @@ struct PeltItApp {
     flow: flow::Flow,
     /// The library of materials.
     shelf: shelf::Shelf,
+    normals: Option<normal_tool::NormalTool>,
     layouts: layout::Layouts,
     /// The layouts as last given to the saver.
     layouts_saved: String,
@@ -164,6 +167,7 @@ impl PeltItApp {
             asset: asset::Asset::default(),
             flow: flow::Flow::default(),
             shelf: shelf::Shelf::default(),
+            normals: None,
             layouts: layout::Layouts::default(),
             layouts_saved: String::new(),
             tour: None,
@@ -240,6 +244,8 @@ impl PeltItApp {
         self.batch_dialog(&ctx);
         self.overwrite_dialog(&ctx);
         self.shelf_dialogs(&ctx);
+        self.unpack_dialog(&ctx);
+        self.normal_dialog(&ctx);
         self.update_dialog(&ctx);
         self.tour_offer(&ctx);
         self.tour_overlay(&ctx);
