@@ -41,6 +41,15 @@ const SMOOTH: Fill = Fill::Map {
     invert: true,
 };
 
+/// What stands in for a channel there is no map of.
+fn usual(channel: Channel) -> f32 {
+    match channel {
+        Channel::Ao => 1.0,
+        Channel::Roughness | Channel::Height => 0.5,
+        _ => 0.0,
+    }
+}
+
 impl Scheme {
     /// The ones that engines use.
     pub fn known() -> [Scheme; 5] {
@@ -106,7 +115,10 @@ impl Scheme {
                     invert: *invert,
                 },
                 (Fill::Value { value }, _) => pack::Fill::Value(*value),
-                _ => pack::Fill::Value(0.0),
+                (Fill::Map { channel, invert }, None) => {
+                    let usual = usual(*channel);
+                    pack::Fill::Value(if *invert { 1.0 - usual } else { usual })
+                }
             })
             .collect();
         pack::pack(&fills)

@@ -37,6 +37,7 @@ pub const ARTICLES: &[Article] = &[
     article!("uv"),
     article!("baking"),
     article!("materials"),
+    article!("export"),
     article!("projects"),
     article!("panels"),
     article!("settings"),

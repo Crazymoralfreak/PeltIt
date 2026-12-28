@@ -23,6 +23,7 @@ pub enum Course {
     Uv,
     Bake,
     Material,
+    Export,
 }
 
 impl Course {
@@ -34,6 +35,7 @@ impl Course {
             Course::Uv => "uv",
             Course::Bake => "bake",
             Course::Material => "material",
+            Course::Export => "export",
         }
     }
 
@@ -44,6 +46,7 @@ impl Course {
             Course::Uv => &UV,
             Course::Bake => &BAKE,
             Course::Material => &MATERIAL,
+            Course::Export => &EXPORT,
         }
     }
 }
@@ -77,6 +80,9 @@ pub enum Target {
     Light,
     MaterialCard,
     WriteTextures,
+    Export,
+    Findings,
+    WriteAsset,
     Flow,
 }
 
@@ -111,6 +117,10 @@ enum Done {
     NodeChosen,
     /// The button was pressed; the tour writes nothing.
     TexturesAsked,
+    ExportOpened,
+    Mended,
+    /// The same for the asset.
+    AssetAsked,
 }
 
 /// One step of a tour.
@@ -195,6 +205,13 @@ const MATERIAL: [Step; 5] = [
     on_asset(Target::WriteTextures, Done::TexturesAsked),
 ];
 
+/// The ball with a material and a draft bake.
+const EXPORT: [Step; 3] = [
+    on_asset(Target::Export, Done::ExportOpened),
+    on_asset(Target::Findings, Done::Mended),
+    on_asset(Target::WriteAsset, Done::AssetAsked),
+];
+
 /// What the user had open while a tour shows a model of its own.
 pub struct Stash {
     pub asset: Asset,
@@ -231,6 +248,9 @@ impl Step {
             Target::MaterialCard => ("tour-material", "tour-material-text"),
             Target::Flow => ("tour-flow", "tour-flow-text"),
             Target::WriteTextures => ("tour-textures", "tour-textures-text"),
+            Target::Export => ("tour-export", "tour-export-text"),
+            Target::Findings => ("tour-findings", "tour-findings-text"),
+            Target::WriteAsset => ("tour-write", "tour-write-text"),
         }
     }
 }
@@ -334,6 +354,7 @@ impl PeltItApp {
                 Course::Uv => sample::unwrapped(render, step),
                 Course::Bake => sample::baked(render, step),
                 Course::Material => sample::dressed(render, step),
+                Course::Export => sample::exported(render, step),
                 _ => sample::asset(render, step),
             };
             let asset = std::mem::replace(&mut self.asset, asset);
@@ -347,6 +368,7 @@ impl PeltItApp {
                 match course {
                     Course::Uv => self.layouts.choose(Preset::Uv.id()),
                     Course::Bake => self.layouts.choose(Preset::Baking.id()),
+                    Course::Export => self.layouts.choose(Preset::Baking.id()),
                     Course::Material => self.layouts.choose(Preset::Materials.id()),
                     _ => {}
                 }
@@ -475,9 +497,12 @@ impl PeltItApp {
             }
             Done::NodeChosen => self.flow.has_chosen(),
             Done::TexturesAsked => asset.ask == Some(crate::asset::Ask::Textures),
+            Done::ExportOpened => asset.export.open,
+            Done::Mended => still && asset.fitting().is_some_and(|d| !d.draft),
+            Done::AssetAsked => asset.ask == Some(crate::asset::Ask::AssetFolder),
         };
         if done {
-            if step.done == Done::TexturesAsked {
+            if matches!(step.done, Done::TexturesAsked | Done::AssetAsked) {
                 self.asset.ask = None;
             }
             self.enter_step(course, at + 1, false);
@@ -494,6 +519,10 @@ impl PeltItApp {
             {
                 self.page = page;
             }
+            // Or closed the dialog it is in.
+            if matches!(step.target, Target::Findings | Target::WriteAsset) {
+                self.asset.export.open = true;
+            }
             ctx.request_repaint();
             return;
         };
@@ -506,7 +535,13 @@ impl PeltItApp {
             egui::pos2(ease("x1", lit.right()), ease("y1", lit.bottom())),
         );
         let screen = ctx.content_rect();
-        dim(ctx, id, screen, lit);
+        // Over a dialog the light has to lie higher than usual.
+        let (low, high) = if self.asset.export.open {
+            (egui::Order::Tooltip, egui::Order::Debug)
+        } else {
+            (egui::Order::Middle, egui::Order::Foreground)
+        };
+        dim(ctx, id, low, screen, lit);
 
         let (texts, last) = (step.text_keys(), at + 1 == course.steps().len());
         let (corner, toward) = beside(
@@ -520,7 +555,7 @@ impl PeltItApp {
             .then_some(Ask::Pause);
         let tr = &self.tr;
         let shown = egui::Area::new(id.with("hint"))
-            .order(egui::Order::Foreground)
+            .order(high)
             .fixed_pos(corner)
             .show(ctx, |ui| {
                 let p = controls::palette(ui);
@@ -603,7 +638,7 @@ fn arrow_x(hint: Rect, target: Rect) -> f32 {
 
 /// Dims everything around `lit` with four areas, which also take the clicks
 /// meant for what is under them. The lit thing itself stays free.
-fn dim(ctx: &egui::Context, id: egui::Id, screen: Rect, lit: Rect) {
+fn dim(ctx: &egui::Context, id: egui::Id, order: egui::Order, screen: Rect, lit: Rect) {
     let t = ctx.animate_bool_with_time(id.with("dim"), true, ctx.global_style().animation_time);
     let lit = lit.intersect(screen);
     let sides = [
@@ -623,7 +658,7 @@ fn dim(ctx: &egui::Context, id: egui::Id, screen: Rect, lit: Rect) {
             continue;
         }
         egui::Area::new(id.with(("side", i)))
-            .order(egui::Order::Middle)
+            .order(order)
             .fixed_pos(side.min)
             .constrain(false)
             .show(ctx, |ui| {
@@ -632,7 +667,7 @@ fn dim(ctx: &egui::Context, id: egui::Id, screen: Rect, lit: Rect) {
             });
     }
     egui::Area::new(id.with("ring"))
-        .order(egui::Order::Middle)
+        .order(order)
         .fixed_pos(lit.min)
         .constrain(false)
         .interactable(false)

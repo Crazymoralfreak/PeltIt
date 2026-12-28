@@ -15,6 +15,7 @@ use peltit_render::{Shading, Surface};
 
 use crate::bake::{Bake, Finished, Picture};
 use crate::dress::{self, Dress, Dressed};
+use crate::export::{Export, Shipped};
 use crate::journal::{Event, Level};
 use crate::unwrap::{Unwrapped, Uv};
 use crate::view3d::View3d;
@@ -187,6 +188,9 @@ pub enum News {
     Dressed(u64, Box<Result<Dressed, dress::Fault>>),
     /// The folder of the maps, and how many files are in it now.
     MapsWritten(PathBuf, Result<usize, String>),
+    Exported(Box<(Shipped, Result<(), String>)>),
+    /// How the UV of the file of a Low-Poly lies.
+    Measured(u64, Box<peltit_uv::Layout>),
     /// None in place of an item: the batch has ended.
     Batch(u64, Option<(usize, batch::State)>),
     /// Where to write the Low-Poly; None when the dialog was closed.
@@ -249,6 +253,8 @@ pub enum Ask {
     /// Low-Polys to bake one after another, and the folder for their maps.
     BatchFiles,
     BatchFolder,
+    /// Where the asset goes for an engine.
+    AssetFolder,
 }
 
 pub struct Asset {
@@ -268,6 +274,7 @@ pub struct Asset {
     pub uv: Uv,
     pub bake: Bake,
     pub dress: Dress,
+    pub export: Export,
     pub ask: Option<Ask>,
     pub news: (Sender<News>, Receiver<News>),
 }
@@ -288,6 +295,7 @@ impl Default for Asset {
             uv: Uv::default(),
             bake: Bake::default(),
             dress: Dress::default(),
+            export: Export::default(),
             ask: None,
             news: channel(),
         }
@@ -785,6 +793,8 @@ impl PeltItApp {
                 News::Dressed(job, result) => self.asset.dress_news(job, *result),
                 News::Picture(picture) => self.asset.picture_news(picture),
                 News::MapsWritten(folder, result) => self.maps_written(&folder, result),
+                News::Exported(done) => self.asset_written(done.0, done.1),
+                News::Measured(number, layout) => self.asset.measured(number, *layout),
                 News::Batch(job, item) => self.asset.bake.batch.news(job, item),
                 News::MeshAs(file) => self.write_mesh(ctx, file),
                 News::MeshWritten(file, result) => self.mesh_written(&file, result),
@@ -814,6 +824,7 @@ impl PeltItApp {
         self.asset.tend_uv(ctx);
         self.asset.tend_bake(ctx);
         self.asset.tend_dress(ctx);
+        self.tend_export(ctx);
     }
 
     fn model_read(
@@ -1007,7 +1018,7 @@ impl PeltItApp {
         let (send, wake) = (self.asset.news.0.clone(), ctx.clone());
         if matches!(
             ask,
-            Ask::Maps | Ask::Textures | Ask::BatchFolder | Ask::MaterialFolder
+            Ask::Maps | Ask::Textures | Ask::BatchFolder | Ask::MaterialFolder | Ask::AssetFolder
         ) {
             let title = if ask == Ask::MaterialFolder {
                 self.tr.tr("shelf-import-folder")

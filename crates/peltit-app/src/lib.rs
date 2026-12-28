@@ -8,6 +8,8 @@ mod bake_card;
 mod batch;
 mod brush;
 mod dress;
+mod export;
+mod export_dialog;
 mod flow;
 mod fonts;
 #[cfg(debug_assertions)]
@@ -122,6 +124,10 @@ struct PeltItApp {
     /// stands after it.
     keeper: project::Keeper,
     asset: asset::Asset,
+    /// Files that are about to leave the window under the pointer.
+    drag_out: Vec<std::path::PathBuf>,
+    /// They have just left: the window has not heard that the button is up.
+    dragged_out: bool,
     /// The canvas with the nodes of a material.
     flow: flow::Flow,
     /// The library of materials.
@@ -165,6 +171,8 @@ impl PeltItApp {
             updater: updates::Updater::new(),
             keeper: project::Keeper::default(),
             asset: asset::Asset::default(),
+            drag_out: Vec::new(),
+            dragged_out: false,
             flow: flow::Flow::default(),
             shelf: shelf::Shelf::default(),
             normals: None,
@@ -242,6 +250,7 @@ impl PeltItApp {
         self.report_dialog(&ctx);
         self.project_dialogs(&ctx);
         self.batch_dialog(&ctx);
+        self.export_dialog(&ctx);
         self.overwrite_dialog(&ctx);
         self.shelf_dialogs(&ctx);
         self.unpack_dialog(&ctx);
@@ -451,6 +460,27 @@ impl eframe::App for PeltItApp {
         let ctx = ui.ctx().clone();
         self.file_dialog(&ctx, frame);
         self.project_file_dialog(&ctx, frame);
+        #[cfg(any(windows, target_os = "macos"))]
+        if !self.drag_out.is_empty() {
+            self.drag_files_out(frame);
+            ctx.request_repaint();
+        }
+    }
+
+    fn raw_input_hook(&mut self, _: &egui::Context, input: &mut egui::RawInput) {
+        if !std::mem::take(&mut self.dragged_out) {
+            return;
+        }
+        // The system took the pointer. Its own files are nothing to open.
+        input.dropped_files.clear();
+        input.hovered_files.clear();
+        input.events.push(egui::Event::PointerButton {
+            pos: egui::Pos2::new(-1.0, -1.0),
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        input.events.push(egui::Event::PointerGone);
     }
 }
 

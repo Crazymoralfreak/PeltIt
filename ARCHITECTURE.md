@@ -22,9 +22,10 @@ Rules that shape the code:
 | `peltit-uv` | Seams, LSCM and ABF++, packing, UDIM, stretch |
 | `peltit-xatlas` | A safe wrapper over the xatlas sources |
 | `peltit-bake` | Rays from the Low-Poly to the High-Poly on the graphics card or the processor, all maps, the heat map and the report |
-| `peltit-texture` | Images of 16 bits: reads PNG, JPEG and TGA, writes PNG; maps from photos, normal maps, packed channels |
+| `peltit-texture` | Images of 16 bits: reads PNG, JPEG and TGA, writes PNG, TGA, TIFF, EXR and DDS; maps from photos, normal maps, packed channels |
 | `peltit-graph` | The typed graph of a material and its evaluation, tile by tile with a cache |
 | `peltit-material` | The library, `.peltmat`, folders of maps, MaterialX, glTF, Substance through the user's own tool; materials worn by a model |
+| `peltit-engines` | Presets of the engines as TOML, names of files, the scripts and materials the engines read |
 | `peltit-render` | The camera and the 3D view, drawn into a texture |
 | `peltit-settings`, `peltit-secrets`, `peltit-redact`, `peltit-system`, `peltit-update` | Settings and folders, keyring, private names, the system, updates |
 | `probes`, `xtask` | Measurements, checks and release tools |
@@ -57,3 +58,11 @@ Meshes are in metres, right-handed, with Y up. Readers convert to that; exporter
 ## Unsaved work
 
 Every step is also written to a copy in the data folder, next to a file that stays locked while the program runs. A copy whose lock is free was left by a crash, and the next start offers to restore it.
+
+## How an asset gets into an engine
+
+1. A preset of `peltit-engines` says which files there are, how they are named and what each channel holds. It knows nothing of the window.
+2. The dialog shows what `Asset::findings` found. The fixes are ordinary steps of the project, so they can be undone.
+3. A thread counts the materials for each level and tile, the same way as for the view, and writes the files. A file whose content did not change is not written again.
+4. The program remembers when it wrote a file. If another program has touched it since, the window asks before it is replaced.
+5. The model has the very triangles its maps were baked on.

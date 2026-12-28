@@ -16,4 +16,7 @@ Manual checks before the release, on top of CI. Each stage of [docs/PLAN.md](doc
 - [ ] Nodes are joined, moved, copied and removed on the canvas with the mouse only.
 - [ ] A real `.sbsar` and `.sbs` become materials with Substance 3D Designer or the Automation Toolkit; its limits are written down.
 - [ ] The packed textures look the same in Unreal, Unity and Godot as in the view.
+- [ ] The export opens in Unreal with its script, in Unity by itself and in Godot, with the material on the model and the relief the right way out.
+- [ ] Models and textures are dragged from the export dialog to the Content Browser and to a folder; the window takes clicks as before afterwards.
+- [ ] With the updates on, a changed material appears in the engine by itself.
 - [ ] With a broken graphics driver the window opens with software rendering.

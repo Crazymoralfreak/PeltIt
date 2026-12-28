@@ -41,4 +41,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), ver
 - A tool for normal maps: DirectX and OpenGL, length, a second map laid on the first.
 - Two bakes compared, with a list of the settings that changed.
 - A guided tour and a help article on materials.
+- Export to Unreal Engine 5, Unity URP and HDRP, Godot 4 and glTF: the model, the textures and the files an engine makes the material from. The user's own presets are text files.
+- A check of the asset before the export: UV, density, geometry, maps, colour space and video memory. A button beside a problem fixes most of them.
+- Textures as PNG, TGA, TIFF, EXR and DDS packed with BC7, BC5 and BC4.
+- Exported files that follow every change, and dragging them out of the window on Windows and macOS.
+- A guided tour and a help article on the export.
 - Installers, portable archives, SBOM and `latest.json` are built by the release workflow.

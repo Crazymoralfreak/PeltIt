@@ -59,6 +59,7 @@ impl PeltItApp {
     pub(crate) fn asset_page(&mut self, ui: &mut Ui) {
         let title = self.tr.tr("page-asset");
         header_with(ui, &title, |ui| {
+            self.export_button(ui);
             self.bake_buttons(ui);
             self.layout_menu(ui);
             let open = Button::new(self.tr.tr("model-open")).icon(Icon::IMPORT);

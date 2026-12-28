@@ -306,3 +306,49 @@ fn materials_stand_behind_the_maps_and_move_with_the_folder() {
     project.set_source(Slot::Low, None);
     assert!(project.materials().is_empty());
 }
+
+#[test]
+fn the_export_stays_at_the_end() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = |file: &str| Source {
+        path: dir.path().join(file),
+        more: Vec::new(),
+        frame: None,
+        repair: None,
+        reduce: None,
+    };
+    let mut project = Project::default();
+    // Without a Low-Poly there is nothing to write.
+    project.set_export(Some(Export::default()));
+    assert!(project.export().is_none());
+    project.set_source(Slot::Low, Some(source("low.glb")));
+    let how = Export {
+        name: Some("Crate".to_owned()),
+        folder: Some(dir.path().join("game")),
+        ..Export::default()
+    };
+    project.set_export(Some(how.clone()));
+    // What comes between them later does not cut it off.
+    project.set_bake(Some(Bake::default()));
+    let graph = peltit_material::builtin(peltit_material::Builtin::ALL[0]);
+    project.set_materials(vec![Worn::new("a".to_owned(), graph, Area::All)]);
+    assert_eq!(project.export(), Some(&how));
+    assert!(matches!(
+        project.nodes().last().unwrap().op,
+        Op::Export { .. }
+    ));
+    let file = dir.path().join("a.peltit");
+    save(&file, &project, None).unwrap();
+    assert_eq!(load(&file).unwrap().project.export(), Some(&how));
+    project.set_bake(None);
+    project.set_materials(Vec::new());
+    assert_eq!(project.export(), Some(&how));
+    project.set_source(Slot::Low, None);
+    assert!(project.is_empty());
+    let mut bad = how;
+    bad.preset.folders.meshes = "../..".to_owned();
+    project.set_source(Slot::Low, Some(source("low.glb")));
+    project.set_export(Some(bad));
+    save(&file, &project, None).unwrap();
+    assert!(load(&file).is_err());
+}

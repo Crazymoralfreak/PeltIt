@@ -17,7 +17,7 @@ use glam::{Vec2, Vec4};
 use rayon::prelude::*;
 
 pub use field::Field;
-pub use write::{File, Holds};
+pub use write::{File, Holds, write_bytes};
 
 /// The longest side of an image that is read or made.
 pub const MAX_SIDE: u32 = 16384;
@@ -161,6 +161,21 @@ impl Image {
             channels,
             data,
         })
+    }
+
+    /// The image with its colours as light instead of as screens take them.
+    pub fn linear(&self) -> Self {
+        let table: Vec<u16> = (0..=u16::MAX)
+            .map(|v| unit(to_linear(f32::from(v) / 65535.0)))
+            .collect();
+        let mut out = self.clone();
+        let n = usize::from(self.channels).max(1);
+        out.data.par_chunks_mut(n).for_each(|p| {
+            for v in p.iter_mut().take(3) {
+                *v = table[usize::from(*v)];
+            }
+        });
+        out
     }
 
     /// Writes a PNG with 8 or 16 bits in a channel, whole or not at all.

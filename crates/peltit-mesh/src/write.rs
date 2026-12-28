@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use glam::{Mat4, Vec2, Vec3};
 use serde_json::{Value, json};
 
-use crate::{Error, Format, Part, Scene};
+use crate::{Error, Format, Frame, Part, Scene};
 
 /// What a format cannot hold of a scene.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,12 +41,40 @@ pub fn losses(scene: &Scene, format: Format) -> Vec<Loss> {
     out
 }
 
+/// The textures of a glTF material, as paths seen from the model. The normals
+/// have green up.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Look {
+    pub base_color: Option<String>,
+    /// Roughness in green, metal in blue.
+    pub metal_rough: Option<String>,
+    /// In red.
+    pub ao: Option<String>,
+    pub normal: Option<String>,
+    pub emissive: Option<String>,
+}
+
+/// What a file says besides the scene.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Extra {
+    /// Every material of a GLB gets these.
+    pub look: Option<Look>,
+    /// The axes and units of an OBJ; metres and Y up unless told.
+    pub frame: Option<Frame>,
+    /// The file of materials an OBJ names.
+    pub library: Option<String>,
+}
+
 /// Writes `scene` whole or leaves the file as it was. The extension tells
 /// the format.
 pub fn save(path: &Path, scene: &Scene) -> Result<(), Error> {
+    save_with(path, scene, &Extra::default())
+}
+
+pub fn save_with(path: &Path, scene: &Scene, extra: &Extra) -> Result<(), Error> {
     let bytes = match path.extension().and_then(|e| e.to_str()) {
-        Some(e) if e.eq_ignore_ascii_case("glb") => glb(scene)?,
-        Some(e) if e.eq_ignore_ascii_case("obj") => obj(scene).into_bytes(),
+        Some(e) if e.eq_ignore_ascii_case("glb") => glb_with(scene, extra.look.as_ref())?,
+        Some(e) if e.eq_ignore_ascii_case("obj") => obj_with(scene, extra).into_bytes(),
         _ => return Err(Error::Format),
     };
     let mut temporary = path.as_os_str().to_owned();
@@ -69,11 +97,15 @@ pub fn save(path: &Path, scene: &Scene) -> Result<(), Error> {
 }
 
 /// One line, or it would end the statement.
-fn plain(name: &str) -> String {
+pub fn plain(name: &str) -> String {
     name.replace(|c: char| c.is_control() || c.is_whitespace(), "_")
 }
 
 pub fn obj(scene: &Scene) -> String {
+    obj_with(scene, &Extra::default())
+}
+
+fn obj_with(scene: &Scene, extra: &Extra) -> String {
     /// Gives each value a number of its own.
     fn number(list: &mut HashMap<[u32; 3], usize>, value: Vec3, write: impl FnOnce(Vec3)) -> usize {
         let next = list.len() + 1;
@@ -85,12 +117,21 @@ pub fn obj(scene: &Scene) -> String {
                 next
             })
     }
+    let frame = extra.frame.filter(|f| f.unit.is_finite() && f.unit > 0.0);
+    let (unit, z_up) = frame.map_or((1.0, false), |f| (f.unit, f.z_up));
+    let turn = |v: Vec3| {
+        if z_up { Vec3::new(v.x, -v.z, v.y) } else { v }
+    };
     let mut out = String::from("# PeltIt\n");
+    if let Some(library) = &extra.library {
+        let _ = writeln!(out, "mtllib {library}");
+    }
     let mut first = 1;
     let (mut uvs, mut normals) = (HashMap::new(), HashMap::new());
     for part in &scene.parts {
         let _ = writeln!(out, "o {}", plain(&part.name));
         for p in &part.points {
+            let p = turn(*p) / unit;
             let _ = writeln!(out, "v {} {} {}", p.x, p.y, p.z);
         }
         let mut material = None;
@@ -112,7 +153,7 @@ pub fn obj(scene: &Scene) -> String {
                     })
                 });
                 let normal = part.normals.get(t).map(|n| {
-                    number(&mut normals, n[k], |v| {
+                    number(&mut normals, turn(n[k]), |v| {
                         let _ = writeln!(out, "vn {} {} {}", v.x, v.y, v.z);
                     })
                 });
@@ -187,6 +228,75 @@ impl Lists {
 }
 
 pub fn glb(scene: &Scene) -> Result<Vec<u8>, Error> {
+    glb_with(scene, None)
+}
+
+/// A path as a link: only what every reader takes as it is.
+fn link(path: &str) -> String {
+    let mut out = String::new();
+    for b in path.bytes() {
+        if b.is_ascii_alphanumeric() || b"/._-~".contains(&b) {
+            out.push(char::from(b));
+        } else {
+            let _ = write!(out, "%{b:02X}");
+        }
+    }
+    out
+}
+
+impl Look {
+    /// Adds the images to `root`; gives what each material says of them.
+    fn describe(&self, root: &mut Value) -> Value {
+        let mut files: Vec<&String> = Vec::new();
+        for file in [
+            &self.base_color,
+            &self.metal_rough,
+            &self.ao,
+            &self.normal,
+            &self.emissive,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if !files.contains(&file) {
+                files.push(file);
+            }
+        }
+        let at = |file: &Option<String>| {
+            let place = files.iter().position(|f| Some(*f) == file.as_ref());
+            place.map(|i| json!({ "index": i }))
+        };
+        let mut out = json!({ "pbrMetallicRoughness": {} });
+        let base = &mut out["pbrMetallicRoughness"];
+        if let Some(t) = at(&self.base_color) {
+            base["baseColorTexture"] = t;
+        }
+        match at(&self.metal_rough) {
+            Some(t) => base["metallicRoughnessTexture"] = t,
+            // Metal unless said.
+            None => base["metallicFactor"] = json!(0.0),
+        }
+        if let Some(t) = at(&self.ao) {
+            out["occlusionTexture"] = t;
+        }
+        if let Some(t) = at(&self.normal) {
+            out["normalTexture"] = t;
+        }
+        if let Some(t) = at(&self.emissive) {
+            out["emissiveTexture"] = t;
+            out["emissiveFactor"] = json!([1.0, 1.0, 1.0]);
+        }
+        if !files.is_empty() {
+            let images: Vec<Value> = files.iter().map(|f| json!({ "uri": link(f) })).collect();
+            let textures: Vec<Value> = (0..files.len()).map(|i| json!({ "source": i })).collect();
+            root["images"] = json!(images);
+            root["textures"] = json!(textures);
+        }
+        out
+    }
+}
+
+fn glb_with(scene: &Scene, look: Option<&Look>) -> Result<Vec<u8>, Error> {
     let mut lists = Lists::default();
     let mut nodes: Vec<Value> = Vec::new();
     let mut roots: Vec<usize> = Vec::new();
@@ -236,11 +346,13 @@ pub fn glb(scene: &Scene) -> Result<Vec<u8>, Error> {
         "meshes": meshes,
     });
     if !scene.materials.is_empty() {
-        let list: Vec<Value> = scene
-            .materials
-            .iter()
-            .map(|m| json!({ "name": m }))
-            .collect();
+        let dressed = look.map_or_else(|| json!({}), |l| l.describe(&mut root));
+        let named = |name: &String| {
+            let mut one = dressed.clone();
+            one["name"] = json!(name);
+            one
+        };
+        let list: Vec<Value> = scene.materials.iter().map(named).collect();
         root["materials"] = json!(list);
     }
     if !scene.joints.is_empty() {

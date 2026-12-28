@@ -76,7 +76,7 @@ impl Finished {
 
     /// The mesh of a level, with a map in its vertex colours if the settings
     /// want that.
-    fn scene(&self, i: usize) -> Option<Scene> {
+    pub(crate) fn scene(&self, i: usize) -> Option<Scene> {
         let level = self.levels.get(i)?;
         let baked = self.baked(i)?;
         Some(match baked.settings.vertex {
@@ -341,8 +341,16 @@ struct Job {
 pub struct Overwrite {
     pub folder: PathBuf,
     pub count: usize,
-    /// The textures of the materials, not the baked maps.
-    pub textures: bool,
+    pub what: What,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum What {
+    Maps,
+    /// The textures of the materials.
+    Textures,
+    /// All that goes to an engine.
+    Asset,
 }
 
 pub struct Bake {
@@ -916,7 +924,7 @@ impl PeltItApp {
             self.asset.bake.overwrite = Some(Overwrite {
                 folder,
                 count,
-                textures: false,
+                what: What::Maps,
             });
             return;
         }
@@ -960,7 +968,7 @@ impl PeltItApp {
             return;
         };
         let tr = &self.tr;
-        let (folder, textures) = (ask.folder.clone(), ask.textures);
+        let (folder, what) = (ask.folder.clone(), ask.what);
         let text = tr.tr_args(
             "bake-overwrite-text",
             &[
@@ -987,10 +995,13 @@ impl PeltItApp {
         if yes || no || answer == DialogAnswer::Dismissed {
             self.asset.bake.overwrite = None;
         }
-        if yes && textures {
-            self.write_textures(ctx, folder, true);
-        } else if yes {
-            self.write_maps(ctx, folder, true);
+        match what {
+            What::Maps if yes => self.write_maps(ctx, folder, true),
+            What::Textures if yes => self.write_textures(ctx, folder, true),
+            What::Asset if yes => self.write_asset(ctx, true),
+            // Or it would ask again after every change.
+            What::Asset if self.asset.bake.overwrite.is_none() => self.asset.export.follow = false,
+            _ => {}
         }
     }
 
@@ -1044,6 +1055,12 @@ impl PeltItApp {
             Ask::DecalColor => self.asset.change_bake(|s| s.decal.color = Some(first)),
             Ask::DecalNormal => self.asset.change_bake(|s| s.decal.normal = Some(first)),
             Ask::BatchFiles => self.asset.bake.batch.add(files),
+            Ask::AssetFolder => {
+                let mut how = self.asset.export_how();
+                how.folder = Some(first);
+                self.asset.export.edit = None;
+                self.asset.history.change(|p| p.set_export(Some(how)));
+            }
             Ask::BatchFolder => self.asset.bake.batch.folder = Some(first),
             Ask::NodeImage(node) => self.asset.node_image(node, first),
             Ask::ChannelImage(channel) => self.asset.channel_image(channel, first),

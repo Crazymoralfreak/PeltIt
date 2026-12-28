@@ -71,6 +71,11 @@ impl Paths {
         self.config.join("themes")
     }
 
+    /// The user's own presets of engines.
+    pub fn engines_dir(&self) -> PathBuf {
+        self.config.join("engines")
+    }
+
     /// The library of materials.
     pub fn materials_dir(&self) -> PathBuf {
         self.data.join("materials")

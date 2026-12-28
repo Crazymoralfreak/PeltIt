@@ -19,7 +19,7 @@ use peltit_texture::{Image, normals};
 
 use crate::PeltItApp;
 use crate::asset::{Asset, Model, News, file_name};
-use crate::bake::{Finished, Overwrite, own_file};
+use crate::bake::{Finished, Overwrite, What, own_file};
 use crate::journal::Level as Weight;
 use crate::unpack::{Unpack, unpacked};
 
@@ -31,12 +31,12 @@ const PADDING: u32 = 8;
 
 /// What the maps are made of.
 #[derive(Clone, PartialEq)]
-struct Order {
-    layers: Vec<Worn>,
-    low: u64,
+pub(crate) struct Order {
+    pub layers: Vec<Worn>,
+    pub low: u64,
     /// The bake and the level whose maps are used.
-    bake: Option<(u64, usize)>,
-    size: u32,
+    pub bake: Option<(u64, usize)>,
+    pub size: u32,
 }
 
 /// Why there are no maps.
@@ -59,7 +59,7 @@ pub(crate) type Prepared = HashMap<Baked, (u64, Arc<Image>)>;
 
 /// What is kept between two runs.
 #[derive(Default)]
-struct Workshop {
+pub(crate) struct Workshop {
     /// By tile.
     engines: Vec<Engine>,
     /// Of which bake the engines have the maps.
@@ -120,7 +120,7 @@ fn covered(on: &Area, scene: &Scene) -> Option<Covered> {
 }
 
 /// The materials without what the maps do not depend on.
-fn bare(layers: &[Worn]) -> Vec<Worn> {
+pub(crate) fn bare(layers: &[Worn]) -> Vec<Worn> {
     let mut layers = layers.to_vec();
     for layer in &mut layers {
         layer.name.clear();
@@ -173,7 +173,7 @@ pub(crate) fn prepared(done: &Finished, level: usize, tile: u32) -> Prepared {
 }
 
 /// Counts the maps of every tile and gives them to `take`.
-fn count(
+pub(crate) fn count(
     order: &Order,
     scene: &Scene,
     bake: Option<&Finished>,
@@ -260,7 +260,7 @@ fn count(
 }
 
 /// The tiles of UDIM that the model uses, from 0.
-fn tiles(scene: &Scene) -> Vec<u32> {
+pub(crate) fn tiles(scene: &Scene) -> Vec<u32> {
     let uvs = scene.parts.iter().flat_map(|p| &p.uvs);
     let mut out: Vec<u32> = uvs
         .filter_map(|[a, b, c]| {
@@ -688,7 +688,7 @@ impl PeltItApp {
             asset.bake.overwrite = Some(Overwrite {
                 folder,
                 count: count_old,
-                textures: true,
+                what: What::Textures,
             });
             return;
         }

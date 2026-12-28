@@ -14,6 +14,7 @@ workspace = true
 
 [dependencies]
 peltit-bake = { path = "../peltit-bake" }
+peltit-engines = { path = "../peltit-engines" }
 peltit-graph = { path = "../peltit-graph" }
 peltit-material = { path = "../peltit-material" }
 peltit-mesh = { path = "../peltit-mesh" }

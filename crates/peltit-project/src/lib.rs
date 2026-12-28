@@ -16,6 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use peltit_bake::Settings as Bake;
+use peltit_engines::Preset;
 use peltit_graph::{Channel, Graph};
 use peltit_material::{Adjust, Scheme};
 use peltit_mesh::{Frame, Repair};
@@ -27,7 +28,7 @@ pub use history::History;
 
 /// The version of the file. It grows when an older PeltIt could not read
 /// the file rightly.
-pub const FORMAT: u32 = 2;
+pub const FORMAT: u32 = 3;
 pub const EXTENSION: &str = "peltit";
 
 /// What a model is for.
@@ -89,6 +90,30 @@ pub enum Op {
         #[serde(default)]
         textures: Textures,
     },
+    /// Writes the asset for an engine.
+    Export {
+        #[serde(flatten)]
+        how: Box<Export>,
+    },
+}
+
+/// Where the asset goes, and how. The preset is here as a whole: the one it
+/// was taken from may change or be missing on another computer.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Export {
+    pub preset: Preset,
+    /// None: the name of the Low-Poly.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<PathBuf>,
+}
+
+impl Export {
+    fn is_sound(&self) -> bool {
+        let short = |n: &String| n.chars().count() <= 200;
+        self.preset.check().is_ok() && self.name.as_ref().is_none_or(short)
+    }
 }
 
 /// Which part of the model a material covers.
@@ -213,7 +238,8 @@ impl Op {
             | Op::Unwrap { .. }
             | Op::Reduce { .. }
             | Op::Levels { .. }
-            | Op::Material { .. } => 1..=1,
+            | Op::Material { .. }
+            | Op::Export { .. } => 1..=1,
             Op::Bake { .. } => 1..=4,
         }
     }
@@ -286,10 +312,10 @@ impl Project {
         self.chain(slot).into_iter().flatten().last()
     }
 
-    /// What is made from the Low-Poly: UV, levels, maps, materials.
-    fn made(&self) -> [Option<u32>; 4] {
+    /// What is made from the Low-Poly: UV, levels, maps, materials, files.
+    fn made(&self) -> [Option<u32>; 5] {
         let Some(end) = self.end(Slot::Low) else {
-            return [None; 4];
+            return [None; 5];
         };
         let of = |id: u32, wanted| self.after(id, wanted).map(|n| n.id);
         let uv = of(end, |o| matches!(o, Op::Unwrap { .. }));
@@ -299,14 +325,16 @@ impl Project {
         let bake = of(last, |o| matches!(o, Op::Bake { .. }));
         let last = bake.unwrap_or(last);
         let material = of(last, |o| matches!(o, Op::Material { .. }));
-        [uv, levels, bake, material]
+        let last = material.unwrap_or(last);
+        let export = of(last, |o| matches!(o, Op::Export { .. }));
+        [uv, levels, bake, material, export]
     }
 
     /// Joins what is made from the Low-Poly anew after a change.
-    fn join(&mut self, [uv, levels, bake, material]: [Option<u32>; 4]) {
+    fn join(&mut self, made: [Option<u32>; 5]) {
+        let [uv, levels, bake, material, export] = made;
         let Some(mut last) = self.end(Slot::Low) else {
-            let gone = [uv, levels, bake, material];
-            self.nodes.retain(|n| !gone.contains(&Some(n.id)));
+            self.nodes.retain(|n| !made.contains(&Some(n.id)));
             return;
         };
         let others = [Slot::High, Slot::Cage, Slot::Decals].map(|s| self.end(s));
@@ -322,8 +350,11 @@ impl Project {
                 .collect();
             last = node.id;
         }
-        if let Some(node) = self.nodes.iter_mut().find(|n| Some(n.id) == material) {
-            node.inputs = vec![last];
+        for id in [material, export].into_iter().flatten() {
+            if let Some(node) = self.nodes.iter_mut().find(|n| n.id == id) {
+                node.inputs = vec![last];
+                last = id;
+            }
         }
         self.sort();
     }
@@ -449,6 +480,17 @@ impl Project {
         }
     }
 
+    pub fn export(&self) -> Option<&Export> {
+        match &self.node(self.made()[4]?)?.op {
+            Op::Export { how } => Some(how),
+            _ => None,
+        }
+    }
+
+    pub fn set_export(&mut self, how: Option<Export>) {
+        self.set_made(4, how.map(|how| Op::Export { how: Box::new(how) }));
+    }
+
     fn set_made(&mut self, at: usize, op: Option<Op>) {
         let Some(end) = self.end(Slot::Low) else {
             return;
@@ -513,6 +555,7 @@ impl Project {
                 Op::Bake { how } => how.is_sound(),
                 Op::Levels { what } => what.is_sound(),
                 Op::Reduce { triangles } => *triangles > 0,
+                Op::Export { how } => how.is_sound(),
                 Op::Model { .. } | Op::Repair { .. } => true,
             };
             if !sound {

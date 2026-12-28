@@ -1,0 +1,25 @@
+name = "glTF"
+engine = "none"
+mesh = "glb"
+linked = true
+
+[names]
+texture = "{name}_{map}{tile}"
+mesh = "{name}{lod}"
+material = "{name}"
+
+[[textures]]
+end = "BaseColor"
+map = "base_color"
+
+[[textures]]
+end = "Normal"
+map = "normal"
+
+[[textures]]
+end = "ORM"
+pack = [{ from = "map", channel = "ao" }, { from = "map", channel = "roughness" }, { from = "map", channel = "metallic" }]
+
+[[textures]]
+end = "Emissive"
+map = "emissive"

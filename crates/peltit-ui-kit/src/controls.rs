@@ -486,13 +486,18 @@ pub fn dialog(
                             });
                         });
                     egui::Frame::new()
-                        .inner_margin(egui::Margin::symmetric(20, 10))
+                        .inner_margin(egui::Margin {
+                            right: 12,
+                            ..egui::Margin::symmetric(20, 10)
+                        })
                         .show(ui, |ui| {
                             ui.spacing_mut().item_spacing.y = 8.0;
                             egui::ScrollArea::vertical()
                                 .max_height((room.height() - 220.0).max(80.0))
+                                .auto_shrink([false, true])
                                 .show(ui, |ui| {
-                                    ui.set_width(ui.available_width());
+                                    // The bar stands beside the content, not over it.
+                                    ui.set_width(ui.available_width() - 8.0);
                                     body(ui);
                                 });
                         });

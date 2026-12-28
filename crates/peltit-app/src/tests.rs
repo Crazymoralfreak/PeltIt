@@ -11,6 +11,7 @@ use peltit_project::Slot;
 
 use super::*;
 
+mod export;
 mod materials;
 
 /// The whole window without a real one. Nothing is read from or written to

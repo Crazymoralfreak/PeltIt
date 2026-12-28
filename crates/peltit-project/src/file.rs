@@ -59,6 +59,11 @@ fn repath(project: &mut Project, change: impl Fn(&Path) -> PathBuf) {
                     *p = change(p);
                 }
             }
+            Op::Export { how } => {
+                if let Some(folder) = &mut how.folder {
+                    *folder = change(folder);
+                }
+            }
             Op::Material { layers, .. } => {
                 let nodes = layers.iter_mut().flat_map(|l| &mut l.graph.nodes);
                 for node in nodes {

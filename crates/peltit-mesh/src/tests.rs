@@ -454,3 +454,60 @@ fn models_put_together_keep_what_is_theirs() {
         Err(Error::Format)
     );
 }
+
+#[test]
+fn axes_units_and_links_of_a_written_model() {
+    let scene = read(GLB, Format::Gltf).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let frame = Frame {
+        unit: 0.01,
+        z_up: true,
+    };
+    let extra = write::Extra {
+        frame: Some(frame),
+        library: Some("a.mtl".to_owned()),
+        ..Default::default()
+    };
+    let file = dir.path().join("a.obj");
+    write::save_with(&file, &scene, &extra).unwrap();
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.contains("\nmtllib a.mtl\n"));
+    // In its own frame it is the model that went out.
+    let again = load(&file, Some(frame), &|| false).unwrap();
+    let plain = read(write::obj(&scene).as_bytes(), Format::Obj).unwrap();
+    for (a, b) in again.parts.iter().zip(&plain.parts) {
+        for t in 0..a.triangles.len() {
+            let (p, q) = (a.corners(t).unwrap(), b.corners(t).unwrap());
+            for k in 0..3 {
+                assert!(p[k].abs_diff_eq(q[k], 1e-4));
+                assert!(near(a.normals[t][k], b.normals[t][k]));
+            }
+        }
+    }
+
+    let file = dir.path().join("a.glb");
+    let orm = Some("../maps/ящик orm.png".to_owned());
+    let extra = write::Extra {
+        look: Some(write::Look {
+            metal_rough: orm.clone(),
+            ao: orm,
+            normal: Some("n.png".to_owned()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    write::save_with(&file, &scene, &extra).unwrap();
+    let bytes = std::fs::read(&file).unwrap();
+    let json = gltf::Glb::from_slice(&bytes).unwrap().json;
+    let told: serde_json::Value = serde_json::from_slice(&json).unwrap();
+    assert_eq!(told["images"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        told["images"][0]["uri"],
+        "../maps/%D1%8F%D1%89%D0%B8%D0%BA%20orm.png"
+    );
+    let first = &told["materials"][0];
+    assert_eq!(first["occlusionTexture"]["index"], 0);
+    assert_eq!(first["normalTexture"]["index"], 1);
+    assert_eq!(first["name"], scene.materials[0].as_str());
+    gltf::Gltf::from_slice(&bytes).unwrap();
+}

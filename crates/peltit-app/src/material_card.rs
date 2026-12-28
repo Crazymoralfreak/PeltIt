@@ -400,7 +400,7 @@ fn textures(ui: &mut Ui, asset: &mut Asset, tr: &Localizer) {
     }
 }
 
-fn scheme_hint(scheme: &Scheme, tr: &Localizer) -> String {
+pub fn scheme_hint(scheme: &Scheme, tr: &Localizer) -> String {
     let part = |(letter, fill): (&str, &Fill)| {
         let held = match fill {
             Fill::Map { channel, invert } => {

@@ -24,6 +24,7 @@ jiff = "1.1.1"
 flate2 = "1.2.0"
 memory-stats = "1.2.0"
 peltit-bake = { path = "../peltit-bake" }
+peltit-engines = { path = "../peltit-engines" }
 peltit-i18n = { path = "../peltit-i18n" }
 peltit-graph = { path = "../peltit-graph" }
 peltit-help = { path = "../peltit-help" }
@@ -49,6 +50,9 @@ zip = { version = "9.10.1", default-features = false, features = ["deflate"] }
 [build-dependencies]
 epaint_default_fonts = "0.38.1"
 flate2 = "1.2.0"
+
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+drag = "2.2.0"
 
 [dev-dependencies]
 egui_kittest = { version = "0.38.1", features = ["wgpu", "eframe"] }

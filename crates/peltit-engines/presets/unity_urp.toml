@@ -1,0 +1,37 @@
+name = "Unity URP"
+engine = "unity_urp"
+mesh = "obj"
+
+[folders]
+textures = "Textures"
+meshes = "Models"
+materials = "Materials"
+
+[names]
+texture = "{name}_{map}{tile}"
+mesh = "{name}{lod}"
+material = "{name}"
+
+[[textures]]
+end = "BaseMap"
+map = "base_color"
+
+[[textures]]
+end = "Normal"
+map = "normal"
+
+[[textures]]
+end = "MetallicSmoothness"
+pack = [{ from = "map", channel = "metallic" }, { from = "map", channel = "metallic" }, { from = "map", channel = "metallic" }, { from = "map", channel = "roughness", invert = true }]
+
+[[textures]]
+end = "Occlusion"
+map = "ao"
+
+[[textures]]
+end = "Emission"
+map = "emissive"
+
+[[textures]]
+end = "Height"
+map = "height"

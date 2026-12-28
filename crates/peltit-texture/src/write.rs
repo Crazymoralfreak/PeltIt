@@ -81,6 +81,11 @@ pub(crate) fn whole(
     })
 }
 
+/// Writes a small file whole or leaves the old one.
+pub fn write_bytes(path: &Path, bytes: &[u8]) -> Result<(), Error> {
+    whole(path, |out| out.write_all(bytes))
+}
+
 /// 257 is what a step of 8 bits is in 16.
 pub(crate) fn byte(v: u16) -> u8 {
     ((u32::from(v) + 128) / 257) as u8

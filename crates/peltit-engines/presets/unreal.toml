@@ -1,0 +1,34 @@
+name = "Unreal Engine 5"
+engine = "unreal"
+flip_y = true
+mesh = "glb"
+
+[folders]
+textures = "Textures"
+meshes = "Meshes"
+materials = "Materials"
+
+[names]
+texture = "T_{name}_{map}{tile}"
+mesh = "SM_{name}{lod}"
+material = "M_{name}"
+
+[[textures]]
+end = "D"
+map = "base_color"
+
+[[textures]]
+end = "N"
+map = "normal"
+
+[[textures]]
+end = "ORM"
+pack = [{ from = "map", channel = "ao" }, { from = "map", channel = "roughness" }, { from = "map", channel = "metallic" }]
+
+[[textures]]
+end = "E"
+map = "emissive"
+
+[[textures]]
+end = "H"
+map = "height"

@@ -1,0 +1,34 @@
+name = "Godot 4"
+engine = "godot"
+mesh = "glb"
+linked = true
+
+[folders]
+textures = "textures"
+meshes = "meshes"
+materials = "materials"
+
+[names]
+texture = "{name}_{map}{tile}"
+mesh = "{name}{lod}"
+material = "{name}"
+
+[[textures]]
+end = "albedo"
+map = "base_color"
+
+[[textures]]
+end = "normal"
+map = "normal"
+
+[[textures]]
+end = "orm"
+pack = [{ from = "map", channel = "ao" }, { from = "map", channel = "roughness" }, { from = "map", channel = "metallic" }]
+
+[[textures]]
+end = "emission"
+map = "emissive"
+
+[[textures]]
+end = "height"
+map = "height"
