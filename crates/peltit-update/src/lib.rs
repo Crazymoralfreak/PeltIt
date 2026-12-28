@@ -63,6 +63,8 @@ pub struct Offer {
 #[derive(Debug)]
 pub enum UpdateError {
     Network(String),
+    /// The server has no such file: nothing is released yet.
+    NotFound,
     BadManifest(String),
     BadVersion(String),
     /// The signature is missing, malformed, or does not match the file.
@@ -73,6 +75,7 @@ impl std::fmt::Display for UpdateError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             UpdateError::Network(e) => write!(f, "network error: {e}"),
+            UpdateError::NotFound => f.write_str("nothing is released yet"),
             UpdateError::BadManifest(e) => write!(f, "the release description is invalid: {e}"),
             UpdateError::BadVersion(v) => write!(f, "invalid version {v:?}"),
             UpdateError::BadSignature => f.write_str("the signature of the update does not match"),
@@ -87,6 +90,7 @@ impl UpdateError {
     pub fn message_keys(&self) -> (&'static str, &'static str) {
         match self {
             UpdateError::Network(_) => ("update-error-network", "update-error-network-next"),
+            UpdateError::NotFound => ("update-error-absent", "update-error-absent-next"),
             UpdateError::BadManifest(_) | UpdateError::BadVersion(_) => {
                 ("update-error-manifest", "update-error-manifest-next")
             }
@@ -189,11 +193,10 @@ impl Default for HttpFetch {
 
 impl Fetch for HttpFetch {
     fn fetch(&self, url: &str, limit: u64) -> Result<Vec<u8>, UpdateError> {
-        let mut response = self
-            .agent
-            .get(url)
-            .call()
-            .map_err(|e| UpdateError::Network(e.to_string()))?;
+        let mut response = self.agent.get(url).call().map_err(|e| match e {
+            ureq::Error::StatusCode(404) => UpdateError::NotFound,
+            e => UpdateError::Network(e.to_string()),
+        })?;
         response
             .body_mut()
             .with_config()

@@ -71,6 +71,25 @@ impl Paths {
         self.config.join("themes")
     }
 
+    /// Where the panels are; rebuilt from the standard layout if unreadable.
+    pub fn layout_file(&self) -> PathBuf {
+        self.config.join("layout.ron")
+    }
+
+    pub fn journal_file(&self) -> PathBuf {
+        self.data.join("logs").join("journal.log")
+    }
+
+    /// Notes left by a crash.
+    pub fn crash_dir(&self) -> PathBuf {
+        self.data.join("crashes")
+    }
+
+    /// Problem reports the user saved.
+    pub fn reports_dir(&self) -> PathBuf {
+        self.data.join("reports")
+    }
+
     pub fn settings_file(&self) -> PathBuf {
         self.config.join(SETTINGS_FILE)
     }
@@ -110,6 +129,8 @@ pub struct Settings {
     /// Draw with the software rasteriser of the system, for machines whose
     /// graphics driver fails.
     pub software_render: bool,
+    /// Unix time of the last crash the user was told about.
+    pub crash_seen: Option<u64>,
     /// Projects opened or saved lately, newest first.
     pub recent: Vec<String>,
     /// Keys changed by the user: command name to keys, empty for none.
@@ -153,6 +174,7 @@ impl Default for Settings {
             keys: BTreeMap::new(),
             tours: BTreeMap::new(),
             updates: UpdateSettings::default(),
+            crash_seen: None,
         }
     }
 }
@@ -238,6 +260,14 @@ mod tests {
         let settings = Settings {
             theme: "graphite".into(),
             language: "ru".into(),
+            crash_seen: Some(1_700_000_000),
+            tours: BTreeMap::from([(
+                "window".into(),
+                TourProgress {
+                    step: 2,
+                    passed: true,
+                },
+            )]),
             ..Settings::default()
         };
         save(&file, &settings).unwrap();

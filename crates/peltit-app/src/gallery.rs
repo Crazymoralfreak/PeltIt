@@ -71,6 +71,7 @@ impl PeltItApp {
                 "gallery-dialog",
                 &tr.tr("gallery-dialog-title"),
                 &tr.tr("dialog-close"),
+                controls::DIALOG,
                 |ui: &mut egui::Ui| {
                     ui.label(tr.tr("gallery-dialog-text"));
                 },

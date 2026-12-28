@@ -7,7 +7,7 @@ use peltit_i18n::Language;
 use peltit_ui_kit::controls::{self, Button, Kind};
 use peltit_ui_kit::{Icon, Palette, SYSTEM_ACCENT, SYSTEM_THEME, accents, builtin_themes};
 
-use crate::PeltItApp;
+use crate::{PeltItApp, tour};
 
 const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
 /// Settings read best in a column, not across a wide screen.
@@ -15,6 +15,11 @@ const COLUMN: f32 = 760.0;
 
 /// The bar at the top of a page: its name and its actions.
 pub(crate) fn header(ui: &mut Ui, title: &str) {
+    header_with(ui, title, |_| {});
+}
+
+/// A header with `actions`, placed from the right.
+pub(crate) fn header_with(ui: &mut Ui, title: &str, actions: impl FnOnce(&mut Ui)) {
     let p = controls::palette(ui);
     egui::Panel::top("page-header")
         .exact_size(56.0)
@@ -25,7 +30,10 @@ pub(crate) fn header(ui: &mut Ui, title: &str) {
                 .inner_margin(egui::Margin::symmetric(20, 0)),
         )
         .show(ui, |ui| {
-            ui.horizontal_centered(|ui| controls::heading(ui, title, 17.0));
+            ui.horizontal_centered(|ui| {
+                controls::heading(ui, title, 17.0);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), actions);
+            });
         });
 }
 
@@ -49,32 +57,9 @@ pub(crate) fn column(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
 
 impl PeltItApp {
     pub(crate) fn asset_page(&mut self, ui: &mut Ui) {
-        header(ui, &self.tr.tr("page-asset"));
-        let p = controls::palette(ui);
-        egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(p.surface))
-            .show(ui, |ui| {
-                let room = ui.available_rect_before_wrap();
-                let centre = room.center() - vec2(0.0, 40.0);
-                let circle = 44.0;
-                ui.painter()
-                    .circle_filled(centre - vec2(0.0, 50.0), circle, p.soft(p.accent));
-                Icon::ASSET.paint(
-                    ui.painter(),
-                    egui::Rect::from_center_size(centre - vec2(0.0, 50.0), vec2(40.0, 40.0)),
-                    p.ink_on_soft(p.accent),
-                );
-                let text = egui::Rect::from_center_size(
-                    centre + vec2(0.0, 70.0),
-                    vec2(460.0_f32.min(room.width() - 40.0), 110.0),
-                );
-                ui.scope_builder(egui::UiBuilder::new().max_rect(text), |ui| {
-                    ui.vertical_centered(|ui| {
-                        controls::heading(ui, &self.tr.tr("asset-empty"), 18.0);
-                        controls::hint(ui, &self.tr.tr("asset-empty-next"));
-                    });
-                });
-            });
+        let title = self.tr.tr("page-asset");
+        header_with(ui, &title, |ui| self.layout_menu(ui));
+        self.panels(ui);
     }
 
     pub(crate) fn settings_page(&mut self, ui: &mut Ui) {
@@ -94,12 +79,34 @@ impl PeltItApp {
                     controls::hint(ui, &self.tr.tr("settings-fell-back"));
                 });
             }
-            controls::card(ui, &self.tr.tr("settings-look"), |ui| self.look(ui));
+            let look = ui.scope(|ui| {
+                controls::card(ui, &self.tr.tr("settings-look"), |ui| self.look(ui));
+            });
+            tour::mark(&look.response, tour::Target::Themes);
             controls::card(ui, &self.tr.tr("settings-language"), |ui| {
                 self.languages(ui)
             });
             controls::card(ui, &self.tr.tr("settings-comfort"), |ui| self.comfort(ui));
+            controls::card(ui, &self.tr.tr("update-title"), |ui| {
+                self.update_settings(ui)
+            });
         });
+    }
+
+    fn update_settings(&mut self, ui: &mut Ui) {
+        if self.updater.kind.self_updating() {
+            controls::toggle(
+                ui,
+                &mut self.settings.updates.check,
+                &self.tr.tr("settings-update-check"),
+            );
+        } else {
+            controls::hint(ui, &self.tr.tr("update-portable"));
+        }
+        let button = Button::new(self.tr.tr("settings-update-now")).icon(Icon::LOOP);
+        if ui.add_enabled(!self.updater.busy(), button).clicked() {
+            self.check_updates(&ui.ctx().clone(), true);
+        }
     }
 
     fn look(&mut self, ui: &mut Ui) {

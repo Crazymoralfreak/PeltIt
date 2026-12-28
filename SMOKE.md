@@ -6,3 +6,7 @@ Manual checks before the release, on top of CI. Each stage of [docs/PLAN.md](doc
 - [ ] SmartScreen and Gatekeeper behave as the README describes.
 - [ ] Light and dark themes, Russian and English switch without a restart.
 - [ ] Uninstalling leaves no files, folders or registry keys behind.
+- [ ] The tour is offered at the first start and passed to the end with the mouse, then with the keyboard only.
+- [ ] A panel is dragged by its tab to every side of another panel; the layout is the same after a restart.
+- [ ] A saved problem report holds no private names.
+- [ ] With a broken graphics driver the window opens with software rendering.

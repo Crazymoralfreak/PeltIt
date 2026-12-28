@@ -182,11 +182,28 @@ pub fn icon_button(ui: &mut Ui, icon: Icon, label: &str, on: bool) -> Response {
 
 /// A line of the side navigation.
 pub fn nav_item(ui: &mut Ui, icon: Icon, label: &str, on: bool) -> Response {
+    line(ui, Some(icon), label, on, Role::Tab, 36.0)
+}
+
+/// A line of a menu; the picked one has a tick.
+pub fn menu_item(ui: &mut Ui, label: &str, on: bool) -> Response {
+    let icon = on.then_some(Icon::CHECK);
+    line(ui, icon, label, on, Role::MenuItemRadio, 32.0)
+}
+
+fn line(
+    ui: &mut Ui,
+    icon: Option<Icon>,
+    label: &str,
+    on: bool,
+    role: Role,
+    height: f32,
+) -> Response {
     let p = palette(ui);
-    let size = vec2(ui.available_width(), 36.0);
+    let size = vec2(ui.available_width(), height);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let enabled = ui.is_enabled();
-    response.widget_info(|| WidgetInfo::selected(Role::Tab, enabled, on, label));
+    response.widget_info(|| WidgetInfo::selected(role, enabled, on, label));
     if ui.is_rect_visible(rect) {
         let t = hover(ui, &response);
         let (fill, ink, font) = if on {
@@ -204,7 +221,9 @@ pub fn nav_item(ui: &mut Ui, icon: Icon, label: &str, on: bool) -> Response {
             egui::pos2(rect.left() + 19.0, rect.center().y),
             Vec2::splat(18.0),
         );
-        icon.paint(ui.painter(), box_, ink);
+        if let Some(icon) = icon {
+            icon.paint(ui.painter(), box_, ink);
+        }
         ui.painter().text(
             egui::pos2(rect.left() + 38.0, rect.center().y),
             Align2::LEFT_CENTER,
@@ -303,6 +322,9 @@ pub fn hint(ui: &mut Ui, text: &str) -> Response {
     ui.label(egui::RichText::new(text).size(13.0).color(p.text_muted))
 }
 
+/// The ordinary width of a dialog.
+pub const DIALOG: f32 = 460.0;
+
 /// What a dialog asks to do with itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DialogAnswer {
@@ -318,6 +340,7 @@ pub fn dialog(
     id: &str,
     title: &str,
     close_label: &str,
+    width: f32,
     body: impl FnOnce(&mut Ui),
     footer: impl FnOnce(&mut Ui),
 ) -> DialogAnswer {
@@ -339,7 +362,7 @@ pub fn dialog(
                     color: Color32::from_black_alpha(if p.dark { 140 } else { 56 }),
                 })
                 .show(ui, |ui| {
-                    ui.set_width(460.0_f32.min(room.width() - 48.0));
+                    ui.set_width(width.min(room.width() - 48.0));
                     ui.spacing_mut().item_spacing.y = 0.0;
                     egui::Frame::new()
                         .inner_margin(egui::Margin {
@@ -478,4 +501,71 @@ pub fn swatch(ui: &mut Ui, colour: Color32, name: &str, on: bool) -> Response {
         focus_ring(ui, &p, rect, 18, &response);
     }
     response.on_hover_text(name)
+}
+
+/// A note in the corner of the window that goes by itself. Returns whether
+/// it was closed by hand.
+pub fn toast(ui: &mut Ui, icon: Icon, tone: Color32, text: &str, close_label: &str) -> bool {
+    let p = palette(ui);
+    egui::Frame::new()
+        .fill(p.surface_raised)
+        .stroke(Stroke::new(1.0, p.divider()))
+        .corner_radius(CornerRadius::same(CARD_RADIUS))
+        .inner_margin(egui::Margin::symmetric(12, 8))
+        .shadow(egui::Shadow {
+            offset: [0, 6],
+            blur: 24,
+            spread: 0,
+            color: Color32::from_black_alpha(if p.dark { 120 } else { 40 }),
+        })
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let (rect, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
+                icon.paint(ui.painter(), rect, tone);
+                ui.scope(|ui| {
+                    ui.set_max_width(320.0);
+                    ui.add(egui::Label::new(egui::RichText::new(text).size(13.0)).wrap());
+                });
+                icon_button(ui, Icon::CLOSE, close_label, false).clicked()
+            })
+            .inner
+        })
+        .inner
+}
+
+/// The shade a tour lays over everything but the thing it shows, `t` from
+/// 0 to 1.
+pub fn shade(painter: &egui::Painter, rect: Rect, t: f32) {
+    let alpha = (118.0 * t.clamp(0.0, 1.0)) as u8;
+    painter.rect_filled(rect, CornerRadius::ZERO, Color32::from_black_alpha(alpha));
+}
+
+/// The ring around what a tour shows: a clear line in a soft glow.
+pub fn spotlight(painter: &egui::Painter, p: &Palette, rect: Rect, t: f32) {
+    for (out, alpha) in [(7.0, 0.10), (4.5, 0.18), (2.5, 0.30)] {
+        painter.rect_stroke(
+            rect.expand(out),
+            CornerRadius::same(RADIUS + out as u8),
+            Stroke::new(2.5, p.accent.gamma_multiply(alpha * t)),
+            StrokeKind::Middle,
+        );
+    }
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(RADIUS),
+        Stroke::new(2.0, p.accent.gamma_multiply(t)),
+        StrokeKind::Outside,
+    );
+}
+
+/// The small arrow from the hint of a tour to what it shows. `toward` is
+/// the direction it points in.
+pub fn pointer(painter: &egui::Painter, p: &Palette, tip: egui::Pos2, toward: Vec2) {
+    let side = toward.rot90() * 8.0;
+    let base = tip - toward * 9.0;
+    painter.add(egui::Shape::convex_polygon(
+        vec![tip, base + side, base - side],
+        p.surface_raised,
+        Stroke::NONE,
+    ));
 }

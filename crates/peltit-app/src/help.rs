@@ -1,0 +1,72 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The help page: articles with a search, and the way into the tours.
+
+use eframe::egui::{self, Ui};
+use egui_commonmark::CommonMarkViewer;
+use peltit_help::Lang;
+use peltit_i18n::Language;
+use peltit_ui_kit::Icon;
+use peltit_ui_kit::controls::{self, Button, Kind};
+
+use crate::{Page, PeltItApp, pages};
+
+/// The article for `page`, for F1.
+pub fn article_for(page: Page) -> &'static str {
+    match page {
+        Page::Asset => "panels",
+        Page::Journal => "problems",
+        Page::Settings => "settings",
+        Page::About => "updates",
+        _ => peltit_help::DEFAULT,
+    }
+}
+
+impl PeltItApp {
+    pub(crate) fn help_page(&mut self, ui: &mut Ui) {
+        let mut tour = false;
+        pages::header_with(ui, &self.tr.tr("page-help"), |ui| {
+            let button = Button::new(self.tr.tr("tour-start"))
+                .icon(Icon::PLAY)
+                .kind(Kind::Primary);
+            tour = ui.add(button).clicked();
+        });
+        let lang = match self.tr.language() {
+            Language::Russian => Lang::Ru,
+            Language::English => Lang::En,
+        };
+        let p = controls::palette(ui);
+        egui::Panel::left("help-articles")
+            .resizable(false)
+            .exact_size(240.0)
+            .frame(egui::Frame::new().fill(p.surface).inner_margin(16))
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 4.0;
+                let label = ui.label(self.tr.tr("help-search")).id;
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.help_query).desired_width(f32::INFINITY),
+                )
+                .labelled_by(label);
+                ui.add_space(8.0);
+                let found = peltit_help::search(&self.help_query, lang);
+                if found.is_empty() {
+                    controls::hint(ui, &self.tr.tr("help-nothing-found"));
+                }
+                for article in found {
+                    let on = self.help_article == article.id;
+                    if controls::nav_item(ui, Icon::RECIPE, article.title(lang), on).clicked() {
+                        self.help_article = article.id;
+                    }
+                }
+            });
+        pages::column(ui, |ui| {
+            let text = peltit_help::find(self.help_article).map_or("", |a| a.text(lang));
+            // egui has no bold; what matters is told apart by colour.
+            ui.visuals_mut().widgets.active.fg_stroke.color = p.accent;
+            CommonMarkViewer::new().show(ui, &mut self.help_cache, text);
+        });
+        if tour {
+            self.start_tour();
+        }
+    }
+}

@@ -1,0 +1,425 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The guided tours: one thing is lit, the rest is dimmed, and the user does
+//! the real action. A step counts when its result is there, not when a
+//! button was pressed.
+
+use eframe::egui::{self, Rect, Vec2, vec2};
+use peltit_ui_kit::controls::{self, Button, DialogAnswer, Kind};
+
+use crate::{Page, PeltItApp};
+
+/// The tour of the window, as named in the settings.
+const WINDOW: &str = "window";
+const HINT_WIDTH: f32 = 300.0;
+
+/// Something a tour can show. The screen marks it where it draws it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Target {
+    NavAsset,
+    NavSettings,
+    NavHelp,
+    Themes,
+    Layout,
+}
+
+/// What finishes a step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Done {
+    Opened(Page),
+    ThemeChanged,
+    LayoutChanged,
+}
+
+/// One step of a tour.
+struct Step {
+    target: Target,
+    /// The page the target is on; the tour opens it if need be.
+    page: Option<Page>,
+    done: Done,
+}
+
+const STEPS: [Step; 5] = [
+    Step {
+        target: Target::NavSettings,
+        page: None,
+        done: Done::Opened(Page::Settings),
+    },
+    Step {
+        target: Target::Themes,
+        page: Some(Page::Settings),
+        done: Done::ThemeChanged,
+    },
+    Step {
+        target: Target::NavAsset,
+        page: None,
+        done: Done::Opened(Page::Asset),
+    },
+    Step {
+        target: Target::Layout,
+        page: Some(Page::Asset),
+        done: Done::LayoutChanged,
+    },
+    Step {
+        target: Target::NavHelp,
+        page: None,
+        done: Done::Opened(Page::Help),
+    },
+];
+
+impl Step {
+    fn text_keys(&self) -> (&'static str, &'static str) {
+        match self.target {
+            Target::NavSettings => ("tour-settings", "tour-settings-text"),
+            Target::Themes => ("tour-themes", "tour-themes-text"),
+            Target::NavAsset => ("tour-asset", "tour-asset-text"),
+            Target::Layout => ("tour-layout", "tour-layout-text"),
+            Target::NavHelp => ("tour-help", "tour-help-text"),
+        }
+    }
+}
+
+/// Where `target` was drawn, and in which pass.
+fn slot(target: Target) -> egui::Id {
+    egui::Id::unique(("tour-target", target))
+}
+
+/// Tells the tours that `response` is `target`.
+pub fn mark(response: &egui::Response, target: Target) {
+    let ctx = &response.ctx;
+    let place = (response.rect, ctx.cumulative_pass_nr());
+    ctx.data_mut(|d| d.insert_temp(slot(target), place));
+}
+
+/// Where `target` is in the frame being drawn.
+pub fn place(ctx: &egui::Context, target: Target) -> Option<Rect> {
+    let (rect, pass): (Rect, u64) = ctx.data(|d| d.get_temp(slot(target)))?;
+    (pass == ctx.cumulative_pass_nr()).then_some(rect)
+}
+
+/// A tour under way.
+pub struct Tour {
+    pub step: usize,
+    /// The theme and layout when the step began.
+    before: (String, String),
+    /// The size of the hint, known after it was drawn once.
+    hint: Vec2,
+}
+
+/// What the user asked of the tour.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ask {
+    Back,
+    Next,
+    Pause,
+}
+
+impl PeltItApp {
+    /// Starts the tour, or goes on from where it was paused.
+    pub(crate) fn start_tour(&mut self) {
+        let progress = self.settings.tours.get(WINDOW).cloned().unwrap_or_default();
+        let step = if progress.passed || progress.step >= STEPS.len() {
+            0
+        } else {
+            progress.step
+        };
+        self.enter_step(step);
+    }
+
+    fn enter_step(&mut self, step: usize) {
+        let progress = self.settings.tours.entry(WINDOW.to_owned()).or_default();
+        let Some(next) = STEPS.get(step) else {
+            progress.step = 0;
+            progress.passed = true;
+            self.tour = None;
+            let text = self.tr.tr("tour-passed");
+            self.say(crate::journal::Level::Info, text);
+            return;
+        };
+        progress.step = step;
+        if let Some(page) = next.page {
+            self.page = page;
+        } else if next.done == Done::Opened(self.page) {
+            // Already there: the step would pass by itself, unseen.
+            self.page = if self.page == Page::Asset {
+                Page::About
+            } else {
+                Page::Asset
+            };
+        }
+        self.tour = Some(Tour {
+            step,
+            before: (self.settings.theme.clone(), self.layouts.chosen.clone()),
+            hint: vec2(HINT_WIDTH, 150.0),
+        });
+    }
+
+    /// Offers the tour once, at the first start.
+    pub(crate) fn tour_offer(&mut self, ctx: &egui::Context) {
+        if !self.first_run {
+            return;
+        }
+        let tr = &self.tr;
+        let (mut start, mut later) = (false, false);
+        let answer = controls::dialog(
+            ctx,
+            "tour-offer",
+            &tr.tr("tour-offer"),
+            &tr.tr("dialog-close"),
+            controls::DIALOG,
+            |ui| {
+                ui.label(tr.tr("tour-offer-text"));
+            },
+            |ui| {
+                let yes = Button::new(tr.tr("tour-start")).kind(Kind::Primary);
+                start = ui.add(yes).clicked();
+                later = ui.add(Button::new(tr.tr("tour-later"))).clicked();
+            },
+        );
+        if start || later || answer == DialogAnswer::Dismissed {
+            self.first_run = false;
+            // Not offered again; the help page has the button.
+            self.settings.tours.entry(WINDOW.to_owned()).or_default();
+        }
+        if start {
+            self.start_tour();
+        }
+    }
+
+    /// Lights the target of the step and dims the rest. Called after the
+    /// page is drawn, so it knows where the target is in this very frame.
+    pub(crate) fn tour_overlay(&mut self, ctx: &egui::Context) {
+        let Some(tour) = &self.tour else {
+            return;
+        };
+        let Some(step) = STEPS.get(tour.step) else {
+            self.tour = None;
+            return;
+        };
+        let done = match step.done {
+            Done::Opened(page) => self.page == page,
+            Done::ThemeChanged => self.settings.theme != tour.before.0,
+            Done::LayoutChanged => self.layouts.chosen != tour.before.1,
+        };
+        if done {
+            self.enter_step(tour.step + 1);
+            ctx.request_repaint();
+            return;
+        }
+        let at = tour.step;
+        let hint = tour.hint;
+        let Some(target) = place(ctx, step.target) else {
+            // The user went to another page: bring the target back.
+            if let Some(page) = step.page
+                && self.page != page
+            {
+                self.page = page;
+            }
+            ctx.request_repaint();
+            return;
+        };
+        let time = ctx.global_style().animation_time * 2.0;
+        let id = egui::Id::unique("tour");
+        let ease = |name: &str, value: f32| ctx.animate_value_with_time(id.with(name), value, time);
+        let lit = target.expand(5.0);
+        let lit = Rect::from_min_max(
+            egui::pos2(ease("x0", lit.left()), ease("y0", lit.top())),
+            egui::pos2(ease("x1", lit.right()), ease("y1", lit.bottom())),
+        );
+        let screen = ctx.content_rect();
+        dim(ctx, id, screen, lit);
+
+        let (texts, last) = (step.text_keys(), at + 1 == STEPS.len());
+        let (corner, toward) = beside(
+            screen,
+            target.expand(5.0),
+            hint,
+            step.target == Target::Layout,
+        );
+        let mut ask = ctx
+            .input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+            .then_some(Ask::Pause);
+        let tr = &self.tr;
+        let shown = egui::Area::new(id.with("hint"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(corner)
+            .show(ctx, |ui| {
+                let p = controls::palette(ui);
+                egui::Frame::new()
+                    .fill(p.surface_raised)
+                    .corner_radius(peltit_ui_kit::CARD_RADIUS)
+                    .inner_margin(16)
+                    .show(ui, |ui| {
+                        ui.set_width(HINT_WIDTH - 32.0);
+                        let number = tr.tr_args(
+                            "tour-step",
+                            &[
+                                ("step", &(at + 1).to_string()),
+                                ("steps", &STEPS.len().to_string()),
+                            ],
+                        );
+                        controls::hint(ui, &number);
+                        controls::heading(ui, &tr.tr(texts.0), 16.0);
+                        ui.label(tr.tr(texts.1));
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            let pause = Button::new(tr.tr("tour-pause")).kind(Kind::Ghost);
+                            if ui.add(pause).clicked() {
+                                ask = Some(Ask::Pause);
+                            }
+                            let back = Button::new(tr.tr("tour-back"));
+                            if ui.add_enabled(at > 0, back).clicked() {
+                                ask = Some(Ask::Back);
+                            }
+                            let next = if last {
+                                tr.tr("tour-finish")
+                            } else {
+                                tr.tr("tour-skip")
+                            };
+                            if ui.add(Button::new(next)).clicked() {
+                                ask = Some(Ask::Next);
+                            }
+                        });
+                    });
+                let rect = ui.min_rect();
+                let tip = match toward {
+                    t if t == Vec2::LEFT => egui::pos2(rect.left() - 8.0, arrow_y(rect, target)),
+                    t if t == Vec2::RIGHT => egui::pos2(rect.right() + 8.0, arrow_y(rect, target)),
+                    t if t == Vec2::UP => egui::pos2(arrow_x(rect, target), rect.top() - 8.0),
+                    _ => egui::pos2(arrow_x(rect, target), rect.bottom() + 8.0),
+                };
+                // The arrow is outside the area of the hint.
+                let painter = ui.painter().with_clip_rect(screen);
+                controls::pointer(&painter, &p, tip, toward);
+            });
+        let size = shown.response.rect.size();
+        if let Some(tour) = &mut self.tour
+            && (tour.hint - size).length() > 0.5
+        {
+            tour.hint = size;
+            ctx.request_repaint();
+        }
+        match ask {
+            Some(Ask::Back) => self.enter_step(at.saturating_sub(1)),
+            Some(Ask::Next) => self.enter_step(at + 1),
+            Some(Ask::Pause) => {
+                self.tour = None;
+                let text = self.tr.tr("tour-paused");
+                self.say(crate::journal::Level::Info, text);
+            }
+            None => {}
+        }
+    }
+}
+
+fn arrow_y(hint: Rect, target: Rect) -> f32 {
+    let (low, high) = (hint.top() + 20.0, hint.bottom() - 20.0);
+    target.center().y.clamp(low.min(high), high)
+}
+
+fn arrow_x(hint: Rect, target: Rect) -> f32 {
+    let (low, high) = (hint.left() + 20.0, hint.right() - 20.0);
+    target.center().x.clamp(low.min(high), high)
+}
+
+/// Dims everything around `lit` with four areas, which also take the clicks
+/// meant for what is under them. The lit thing itself stays free.
+fn dim(ctx: &egui::Context, id: egui::Id, screen: Rect, lit: Rect) {
+    let t = ctx.animate_bool_with_time(id.with("dim"), true, ctx.global_style().animation_time);
+    let lit = lit.intersect(screen);
+    let sides = [
+        Rect::from_min_max(screen.min, egui::pos2(screen.right(), lit.top())),
+        Rect::from_min_max(egui::pos2(screen.left(), lit.bottom()), screen.max),
+        Rect::from_min_max(
+            egui::pos2(screen.left(), lit.top()),
+            egui::pos2(lit.left(), lit.bottom()),
+        ),
+        Rect::from_min_max(
+            egui::pos2(lit.right(), lit.top()),
+            egui::pos2(screen.right(), lit.bottom()),
+        ),
+    ];
+    for (i, side) in sides.into_iter().enumerate() {
+        if side.width() < 0.5 || side.height() < 0.5 {
+            continue;
+        }
+        egui::Area::new(id.with(("side", i)))
+            .order(egui::Order::Middle)
+            .fixed_pos(side.min)
+            .constrain(false)
+            .show(ctx, |ui| {
+                ui.allocate_exact_size(side.size(), egui::Sense::click_and_drag());
+                controls::shade(&ui.painter().with_clip_rect(screen), side, t);
+            });
+    }
+    egui::Area::new(id.with("ring"))
+        .order(egui::Order::Middle)
+        .fixed_pos(lit.min)
+        .constrain(false)
+        .interactable(false)
+        .show(ctx, |ui| {
+            let p = controls::palette(ui);
+            controls::spotlight(&ui.painter().with_clip_rect(screen), &p, lit, t);
+        });
+}
+
+/// Where a hint of `size` fits next to `target`, and which way its arrow
+/// points. `menu`: the target opens a menu below itself, keep that free.
+fn beside(screen: Rect, target: Rect, size: Vec2, menu: bool) -> (egui::Pos2, Vec2) {
+    const GAP: f32 = 18.0;
+    let room = screen.shrink(12.0);
+    let keep = |corner: egui::Pos2| {
+        egui::pos2(
+            corner.x.min(room.right() - size.x).max(room.left()),
+            corner.y.min(room.bottom() - size.y).max(room.top()),
+        )
+    };
+    let middle = target.center() - size / 2.0;
+    if target.right() + GAP + size.x <= room.right() {
+        (keep(egui::pos2(target.right() + GAP, middle.y)), Vec2::LEFT)
+    } else if !menu && target.bottom() + GAP + size.y <= room.bottom() {
+        (keep(egui::pos2(middle.x, target.bottom() + GAP)), Vec2::UP)
+    } else if target.left() - GAP - size.x >= room.left() {
+        let x = target.left() - GAP - size.x;
+        (keep(egui::pos2(x, middle.y)), Vec2::RIGHT)
+    } else {
+        let y = target.top() - GAP - size.y;
+        (keep(egui::pos2(middle.x, y)), Vec2::DOWN)
+    }
+}
+
+/// Where `target` was when last drawn, for the tests between frames.
+#[cfg(test)]
+pub fn last_place(ctx: &egui::Context, target: Target) -> Option<Rect> {
+    ctx.data(|d| d.get_temp::<(Rect, u64)>(slot(target)))
+        .map(|(rect, _)| rect)
+}
+
+#[cfg(test)]
+impl Tour {
+    pub fn target(&self) -> Option<Target> {
+        STEPS.get(self.step).map(|s| s.target)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_hint_stays_on_the_screen_and_off_the_target() {
+        let screen = Rect::from_min_size(egui::Pos2::ZERO, vec2(960.0, 600.0));
+        let size = vec2(300.0, 180.0);
+        for target in [
+            Rect::from_min_size(egui::pos2(8.0, 60.0), vec2(170.0, 36.0)),
+            Rect::from_min_size(egui::pos2(820.0, 10.0), vec2(120.0, 34.0)),
+            Rect::from_min_size(egui::pos2(220.0, 90.0), vec2(720.0, 250.0)),
+            Rect::from_min_size(egui::pos2(700.0, 560.0), vec2(240.0, 34.0)),
+        ] {
+            let (corner, _) = beside(screen, target, size, false);
+            let hint = Rect::from_min_size(corner, size);
+            assert!(screen.contains_rect(hint), "{target:?} {hint:?}");
+            assert!(!hint.intersects(target), "{target:?} {hint:?}");
+        }
+    }
+}

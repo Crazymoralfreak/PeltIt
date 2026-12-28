@@ -5,8 +5,18 @@
 mod fonts;
 #[cfg(debug_assertions)]
 mod gallery;
+mod help;
+mod journal;
+mod layout;
+mod measure;
 mod pages;
+mod report;
 mod saver;
+mod toast;
+mod tour;
+mod updates;
+
+pub use measure::Measure;
 
 use std::sync::Arc;
 
@@ -20,6 +30,8 @@ use peltit_ui_kit::{Icon, Palette, SystemLook, UNTINTED, controls};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Page {
     Asset,
+    Journal,
+    Help,
     Settings,
     About,
     /// Every control in every state; only in developer builds.
@@ -31,6 +43,8 @@ impl Page {
     fn icon(self) -> Icon {
         match self {
             Page::Asset => Icon::ASSET,
+            Page::Journal => Icon::LOG,
+            Page::Help => Icon::HELP,
             Page::Settings => Icon::GEAR,
             Page::About => Icon::INFO,
             #[cfg(debug_assertions)]
@@ -41,6 +55,8 @@ impl Page {
     fn label_key(self) -> &'static str {
         match self {
             Page::Asset => "page-asset",
+            Page::Journal => "page-journal",
+            Page::Help => "page-help",
             Page::Settings => "page-settings",
             Page::About => "page-about",
             #[cfg(debug_assertions)]
@@ -75,6 +91,23 @@ struct PeltItApp {
     notice: Option<LoadNotice>,
     /// The graphics card failed and the window draws without it.
     fell_back: bool,
+    /// The graphics card and its driver.
+    graphics: Option<String>,
+    journal: Vec<journal::Entry>,
+    redactor: peltit_redact::Redactor,
+    toasts: Vec<toast::Toast>,
+    report: Option<report::Report>,
+    updater: updates::Updater,
+    layouts: layout::Layouts,
+    /// The layouts as last given to the saver.
+    layouts_saved: String,
+    tour: Option<tour::Tour>,
+    /// The tour is still to be offered.
+    first_run: bool,
+    help_article: &'static str,
+    help_query: String,
+    help_cache: egui_commonmark::CommonMarkCache,
+    measuring: Option<measure::Measuring>,
     /// The logo at the size it is shown, in pixels.
     logo: Option<(usize, egui::TextureHandle)>,
     #[cfg(debug_assertions)]
@@ -86,7 +119,7 @@ impl PeltItApp {
         Self {
             tr: Localizer::new(language_of(&settings)),
             saved: settings.clone(),
-            saver: paths.as_ref().map(|p| saver::Saver::new(p.settings_file())),
+            saver: None,
             settings,
             paths,
             system: SystemLook::default(),
@@ -94,6 +127,20 @@ impl PeltItApp {
             page: Page::Asset,
             notice,
             fell_back: false,
+            graphics: None,
+            journal: Vec::new(),
+            redactor: peltit_redact::Redactor::for_current_user(),
+            toasts: Vec::new(),
+            report: None,
+            updater: updates::Updater::new(),
+            layouts: layout::Layouts::default(),
+            layouts_saved: String::new(),
+            tour: None,
+            first_run: false,
+            help_article: peltit_help::DEFAULT,
+            help_query: String::new(),
+            help_cache: egui_commonmark::CommonMarkCache::default(),
+            measuring: None,
             logo: None,
             #[cfg(debug_assertions)]
             gallery: gallery::Gallery::default(),
@@ -136,19 +183,32 @@ impl PeltItApp {
     /// One frame of the whole window; separate from `eframe::App` so tests
     /// can drive it without a real window.
     fn draw(&mut self, ui: &mut egui::Ui) {
-        self.apply_settings(ui.ctx());
+        let ctx = ui.ctx().clone();
+        self.apply_settings(&ctx);
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F1)) {
+            self.help_article = help::article_for(self.page);
+            self.page = Page::Help;
+        }
+        self.take_writer_news();
         self.navigation(ui);
         match self.page {
             Page::Asset => self.asset_page(ui),
+            Page::Journal => self.journal_page(ui),
+            Page::Help => self.help_page(ui),
             Page::Settings => self.settings_page(ui),
             Page::About => self.about_page(ui),
             #[cfg(debug_assertions)]
             Page::Gallery => self.gallery_page(ui),
         }
+        self.report_dialog(&ctx);
+        self.update_dialog(&ctx);
+        self.tour_offer(&ctx);
+        self.tour_overlay(&ctx);
+        self.show_toasts(&ctx);
         if self.settings != self.saved {
             self.saved = self.settings.clone();
             if let Some(saver) = &self.saver {
-                saver.save(self.settings.clone());
+                saver.settings(self.settings.clone());
             }
             // The change shows at once, not at the next move of the mouse.
             ui.ctx().request_repaint();
@@ -185,6 +245,8 @@ impl PeltItApp {
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
                     self.nav(ui, Page::About);
                     self.nav(ui, Page::Settings);
+                    self.nav(ui, Page::Help);
+                    self.nav(ui, Page::Journal);
                     #[cfg(debug_assertions)]
                     self.nav(ui, Page::Gallery);
                 });
@@ -193,8 +255,86 @@ impl PeltItApp {
 
     fn nav(&mut self, ui: &mut egui::Ui, page: Page) {
         let label = self.tr.tr(page.label_key());
-        if controls::nav_item(ui, page.icon(), &label, self.page == page).clicked() {
+        let item = controls::nav_item(ui, page.icon(), &label, self.page == page);
+        match page {
+            Page::Asset => tour::mark(&item, tour::Target::NavAsset),
+            Page::Settings => tour::mark(&item, tour::Target::NavSettings),
+            Page::Help => tour::mark(&item, tour::Target::NavHelp),
+            _ => {}
+        }
+        if item.clicked() {
             self.page = page;
+        }
+    }
+
+    /// What the thread that writes files has to say.
+    fn take_writer_news(&mut self) {
+        let news: Vec<_> = self
+            .saver
+            .iter()
+            .flat_map(|s| s.written.try_iter())
+            .collect();
+        for item in news {
+            let (level, text) = match item {
+                saver::Written::Report(file) => {
+                    if let Some(folder) = file.parent() {
+                        peltit_system::open_path(folder);
+                    }
+                    let event = journal::Event::ReportSaved {
+                        file: file.display().to_string(),
+                    };
+                    self.note(event);
+                    (journal::Level::Info, self.tr.tr("report-saved"))
+                }
+                saver::Written::Failed(reason) => {
+                    let text = self.tr.tr_args("write-failed", &[("reason", &reason)]);
+                    self.note(journal::Event::WriteFailed { reason });
+                    (journal::Level::Error, text)
+                }
+            };
+            self.say(level, text);
+        }
+    }
+
+    /// What is done once, when the window opens.
+    fn begin(&mut self, ctx: &egui::Context) {
+        if let Some(paths) = &self.paths {
+            let wake = ctx.clone();
+            self.saver = Some(saver::Saver::new(paths, move || wake.request_repaint()));
+            if let Ok(text) = std::fs::read_to_string(paths.layout_file()) {
+                self.layouts = layout::Layouts::from_text(&text);
+            }
+            self.layouts_saved = self.layouts.to_text();
+        }
+        self.note(journal::Event::Started {
+            version: env!("CARGO_PKG_VERSION").to_owned(),
+            system: format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
+        });
+        if let Some(name) = self.graphics.clone() {
+            self.note(journal::Event::Graphics { name });
+        }
+        if self.fell_back {
+            self.note(journal::Event::FellBack);
+        }
+        if let Some(LoadNotice::SetAside(file)) = &self.notice {
+            let file = file.display().to_string();
+            self.note(journal::Event::SettingsReset { file });
+        }
+        let crash = self
+            .paths
+            .as_ref()
+            .and_then(|p| report::latest_crash(&p.crash_dir()));
+        if let Some((time, _)) = crash
+            && self.settings.crash_seen.is_none_or(|seen| seen < time)
+        {
+            self.settings.crash_seen = Some(time);
+            self.note(journal::Event::Crashed);
+            let text = self.tr.tr("crash-last-time");
+            self.say(journal::Level::Warning, text);
+        }
+        if self.measuring.is_none() {
+            self.first_run = self.paths.is_some() && self.settings.tours.is_empty();
+            self.check_on_start(ctx);
         }
     }
 
@@ -247,6 +387,12 @@ fn shrink(icon: &egui::IconData, side: usize) -> Option<egui::ColorImage> {
 
 impl eframe::App for PeltItApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        if let Some((out, results)) = self.measuring.as_mut().and_then(|m| m.frame(ui.ctx())) {
+            if let Err(e) = std::fs::write(&out, results.to_json()) {
+                eprintln!("peltit: {}: {e}", out.display());
+            }
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+        }
         self.draw(ui);
     }
 }
@@ -272,13 +418,16 @@ fn software_adapter(
 
 /// Opens the window and returns when it is closed. If the graphics card
 /// cannot be used, the window opens again with software rendering.
-pub fn run(software: bool) -> eframe::Result {
+pub fn run(software: bool, measure: Option<Measure>) -> eframe::Result {
     // Without a home folder the window still opens; it keeps no settings.
     let paths = Paths::detect().ok();
     let (settings, notice) = paths
         .as_ref()
         .map(|p| peltit_settings::load(&p.settings_file()))
         .unwrap_or_default();
+    if let Some(paths) = &paths {
+        report::install_crash_hook(paths.crash_dir());
+    }
     let software = software || settings.software_render;
     let open = |software, fell_back| {
         run_window(
@@ -287,6 +436,7 @@ pub fn run(software: bool) -> eframe::Result {
             notice.clone(),
             software,
             fell_back,
+            measure.clone(),
         )
     };
     match open(software, false) {
@@ -301,6 +451,7 @@ fn run_window(
     notice: Option<LoadNotice>,
     software: bool,
     fell_back: bool,
+    measure: Option<Measure>,
 ) -> eframe::Result {
     let mut wgpu_options = WgpuConfiguration::default();
     if software && let WgpuSetup::CreateNew(setup) = &mut wgpu_options.wgpu_setup {
@@ -321,11 +472,20 @@ fn run_window(
     eframe::run_native(
         "PeltIt",
         options,
-        Box::new(move |_| {
+        Box::new(move |cc| {
             let mut app = PeltItApp::new(paths, settings, notice);
             let look = peltit_system::appearance();
             app.system = SystemLook::new(look.accent.map(|c| (c.0, c.1, c.2)), look.high_contrast);
             app.fell_back = fell_back;
+            app.measuring = measure.map(measure::Measuring::new);
+            app.graphics = cc.wgpu_render_state.as_ref().map(|state| {
+                let i = state.adapter.get_info();
+                format!(
+                    "{} ({:?}, {} {})",
+                    i.name, i.backend, i.driver, i.driver_info
+                )
+            });
+            app.begin(&cc.egui_ctx);
             Ok(Box::new(app))
         }),
     )
