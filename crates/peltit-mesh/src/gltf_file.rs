@@ -156,7 +156,9 @@ fn buffers(
                         .map_err(|e| damaged(e.to_string()))?
                 }
                 None => {
-                    let name = decode_uri(uri);
+                    // Some Windows programs write their own slashes; they part
+                    // folders on every system, so the rule below is one.
+                    let name = decode_uri(uri).replace('\\', "/");
                     let path = Path::new(&name);
                     // Only files beside the model: a path of a stranger must
                     // not reach into other folders or the network.

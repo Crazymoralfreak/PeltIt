@@ -92,7 +92,7 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       - name: Tests
-        run: cargo test --workspace --locked
+        run: cargo test --workspace --locked --no-fail-fast
 
   # MY-82 rule 13. A new advisory in a dependency is shown but does not
   # block unrelated work.
@@ -333,5 +333,5 @@ jobs:
         run: |
           # A new namespace has loopback down; bring it up, as on any
           # computer: some programs talk to themselves over 127.0.0.1.
-          sudo unshare --net -- sh -c 'ip link set lo up && exec sudo -u "$0" env "PATH=$1" HOME="$2" CARGO_HOME="$3" cargo test --workspace --locked --offline' \
+          sudo unshare --net -- sh -c 'ip link set lo up && exec sudo -u "$0" env "PATH=$1" HOME="$2" CARGO_HOME="$3" cargo test --workspace --locked --offline --no-fail-fast' \
             "$USER" "$PATH" "$HOME" "${CARGO_HOME:-$HOME/.cargo}"
