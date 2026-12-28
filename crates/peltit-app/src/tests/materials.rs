@@ -268,3 +268,35 @@ fn material_pictures() {
         w.render().unwrap().save(file).unwrap();
     }
 }
+
+/// A bake that was kept is set against the next one.
+#[test]
+fn two_bakes_are_compared() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut w = window_in(dir.path());
+    let files = vec![
+        model_file(dir.path(), "model.fbx", "crate_high.fbx"),
+        model_file(dir.path(), "model.glb", "crate_low.glb"),
+    ];
+    open(&mut w, files);
+    small_maps(&mut w);
+    let bake = |w: &mut Harness<'_, PeltItApp>| {
+        w.state_mut().asset.start_bake(false);
+        w.step();
+        wait(w);
+    };
+    bake(&mut w);
+    w.get_by_label_contains("Keep this bake").click();
+    w.run();
+    assert!(w.state().asset.bake.compared().is_none());
+    w.state_mut().asset.change_bake(|s| s.rays = 32);
+    bake(&mut w);
+    assert!(w.state().asset.bake.compared().is_some());
+    until(&mut w, |a| a.asset.bake.kept_picture.is_some());
+    w.run();
+    w.get_by_label("Kept at the left, new at the right");
+    w.get_by_label("Rays per pixel: 16 → 32");
+    w.get_by_label("Stop comparing").click();
+    w.run();
+    assert!(w.state().asset.bake.kept.is_none());
+}

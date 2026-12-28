@@ -358,6 +358,10 @@ pub struct Bake {
     pub shown: Shown,
     pub picture: Option<Arc<Picture>>,
     drawing: Option<Subject>,
+    /// A bake that the next ones are compared with, and its picture.
+    pub kept: Option<Arc<Finished>>,
+    pub kept_picture: Option<Arc<Picture>>,
+    kept_drawing: Option<Subject>,
     pub brush: Option<Brush>,
     pub view: MapsView,
     pub overwrite: Option<Overwrite>,
@@ -378,6 +382,9 @@ impl Default for Bake {
             shown: Shown::Map(Key::Map(Map::Normal)),
             picture: None,
             drawing: None,
+            kept: None,
+            kept_picture: None,
+            kept_drawing: None,
             brush: None,
             view: MapsView::default(),
             overwrite: None,
@@ -388,6 +395,22 @@ impl Default for Bake {
 }
 
 impl Bake {
+    /// The bake to compare with, once there is a newer one.
+    pub fn compared(&self) -> Option<&Arc<Finished>> {
+        let stamp = self.done.as_ref()?.stamp;
+        self.kept.as_ref().filter(|k| k.stamp != stamp)
+    }
+
+    /// Keeps the maps of now to compare later ones with, or lets them go.
+    pub fn keep(&mut self) {
+        self.kept_picture = None;
+        self.kept_drawing = None;
+        self.kept = match self.kept {
+            Some(_) => None,
+            None => self.done.clone(),
+        };
+    }
+
     /// The share that is done, while maps are made or waited for.
     pub fn progress(&self) -> Option<f32> {
         match &self.job {
@@ -560,6 +583,7 @@ impl Asset {
                 self.bake.clear();
             }
             self.bake.trouble = None;
+            self.bake.kept = None;
             // The Low-Poly may still be read.
             if !self.jobs.iter().any(|j| j.fills() == Some(Slot::Low)) {
                 self.bake.asked = None;
@@ -690,6 +714,16 @@ impl Asset {
         let Some(done) = self.bake.done.clone() else {
             return;
         };
+        if let Some(kept) = self.bake.compared().cloned() {
+            let owner = kept.owner(self.bake.level);
+            let of = (kept.stamp, owner, self.bake.shown.clone());
+            let here = self.bake.kept_picture.as_ref().is_some_and(|p| p.of == of);
+            if !here && self.bake.kept_drawing.as_ref() != Some(&of) {
+                self.bake.kept_drawing = Some(of.clone());
+                self.bake.kept_picture = None;
+                self.draw(ctx, kept, of);
+            }
+        }
         let of = (
             done.stamp,
             done.owner(self.bake.level),
@@ -700,6 +734,10 @@ impl Asset {
             return;
         }
         self.bake.drawing = Some(of.clone());
+        self.draw(ctx, done, of);
+    }
+
+    fn draw(&self, ctx: &egui::Context, done: Arc<Finished>, of: Subject) {
         let (send, wake) = (self.news.0.clone(), ctx.clone());
         std::thread::spawn(move || {
             if let Some(picture) = Picture::new(&done, of) {
@@ -714,6 +752,9 @@ impl Asset {
         if self.bake.drawing.as_ref() == Some(&picture.of) {
             self.bake.drawing = None;
             self.bake.picture = Some(picture);
+        } else if self.bake.kept_drawing.as_ref() == Some(&picture.of) {
+            self.bake.kept_drawing = None;
+            self.bake.kept_picture = Some(picture);
         }
     }
 

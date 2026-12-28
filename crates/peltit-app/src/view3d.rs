@@ -301,36 +301,42 @@ impl View3d {
     }
 
     /// The handle on the line between before and after.
-    fn split_line(&mut self, ui: &mut Ui, rect: Rect, tr: &Localizer, p: &Palette) {
-        let Some(split) = self.split.filter(|_| self.shading == Shading::Material) else {
-            return;
-        };
-        let x = rect.left() + rect.width() * split;
-        let id = ui.scope_id().with("split");
-        let grip = Rect::from_center_size(egui::pos2(x, rect.center().y), vec2(28.0, 28.0));
-        let response = ui.interact(grip, id, Sense::click_and_drag());
-        let percent = f64::from(split * 100.0);
-        let name = tr.tr("view-split");
-        response.widget_info(|| egui::WidgetInfo::slider(true, percent, &name));
-        let mut moved = response.drag_delta().x / rect.width().max(1.0);
-        if response.has_focus() {
-            let step = |i: &mut egui::InputState, k| i.consume_key(egui::Modifiers::NONE, k);
-            ui.input_mut(|i| {
-                moved += f32::from(step(i, egui::Key::ArrowRight)) * 0.05;
-                moved -= f32::from(step(i, egui::Key::ArrowLeft)) * 0.05;
-            });
+    fn split_line(&mut self, ui: &mut Ui, rect: Rect, tr: &Localizer) {
+        if let Some(split) = &mut self.split
+            && self.shading == Shading::Material
+        {
+            split_handle(ui, rect, split, &tr.tr("view-split"));
         }
-        if moved != 0.0 {
-            self.split = Some((split + moved).clamp(0.02, 0.98));
-            ui.ctx().request_repaint();
-        }
-        let line = egui::Stroke::new(2.0, p.accent);
-        ui.painter().vline(x, rect.y_range(), line);
-        ui.painter()
-            .circle(grip.center(), 13.0, p.surface_raised, line);
-        Icon::COMPARE.paint(ui.painter(), grip.shrink(6.0), p.text);
-        response.on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
     }
+}
+
+/// A line across `rect` that is moved by its handle or the arrow keys.
+pub fn split_handle(ui: &mut Ui, rect: Rect, split: &mut f32, name: &str) {
+    let p = controls::palette(ui);
+    let x = rect.left() + rect.width() * *split;
+    let id = ui.scope_id().with("split");
+    let grip = Rect::from_center_size(egui::pos2(x, rect.center().y), vec2(28.0, 28.0));
+    let response = ui.interact(grip, id, Sense::click_and_drag());
+    let percent = f64::from(*split * 100.0);
+    response.widget_info(|| egui::WidgetInfo::slider(true, percent, name));
+    let mut moved = response.drag_delta().x / rect.width().max(1.0);
+    if response.has_focus() {
+        let step = |i: &mut egui::InputState, k| i.consume_key(egui::Modifiers::NONE, k);
+        ui.input_mut(|i| {
+            moved += f32::from(step(i, egui::Key::ArrowRight)) * 0.05;
+            moved -= f32::from(step(i, egui::Key::ArrowLeft)) * 0.05;
+        });
+    }
+    if moved != 0.0 {
+        *split = (*split + moved).clamp(0.02, 0.98);
+        ui.ctx().request_repaint();
+    }
+    let line = egui::Stroke::new(2.0, p.accent);
+    let painter = ui.painter_at(rect);
+    painter.vline(x, rect.y_range(), line);
+    painter.circle(grip.center(), 13.0, p.surface_raised, line);
+    Icon::COMPARE.paint(&painter, grip.shrink(6.0), p.text);
+    response.on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
 }
 
 /// The model, the stamp of its seams, and the edge under the pointer.
@@ -540,7 +546,7 @@ pub fn show(ui: &mut Ui, asset: &mut Asset, tr: &Localizer) {
     }
     let model = AssetView::new(asset, cutting);
     view.paint(ui, rect, &model, &p);
-    view.split_line(ui, rect, tr, &p);
+    view.split_line(ui, rect, tr);
     if brushing {
         let at = response.interact_pointer_pos().or(response.hover_pos());
         let at = at.zip(under.map(|u| u.2));

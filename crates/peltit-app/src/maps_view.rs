@@ -8,7 +8,7 @@ use peltit_ui_kit::controls::{self, Button};
 use peltit_ui_kit::{Icon, Palette, RADIUS};
 
 use crate::asset::{Ask, Asset};
-use crate::bake::{Shown, miss_colour, way_colour};
+use crate::bake::{Picture, Shown, miss_colour, way_colour};
 use crate::tour::{self, Target};
 
 const THUMB: f32 = 60.0;
@@ -25,6 +25,9 @@ pub struct MapsView {
     /// The place of the UDIM tile that is shown.
     tile: usize,
     texture: Option<Loaded>,
+    /// The same map of the bake that is compared with.
+    kept: Option<Loaded>,
+    split: f32,
     thumbs: Option<(u64, Vec<TextureHandle>)>,
 }
 
@@ -36,6 +39,8 @@ impl Default for MapsView {
             fit: true,
             tile: 0,
             texture: None,
+            kept: None,
+            split: 0.5,
             thumbs: None,
         }
     }
@@ -82,6 +87,15 @@ pub fn show(ui: &mut Ui, asset: &mut Asset, tr: &Localizer) {
                 let save = save.on_disabled_hover_text(tr.tr("bake-write-draft"));
                 if save.clicked() {
                     asset.ask = Some(Ask::Maps);
+                }
+                let kept = asset.bake.kept.is_some();
+                let name = if kept {
+                    tr.tr("maps-compare-end")
+                } else {
+                    tr.tr("maps-compare")
+                };
+                if controls::icon_button(ui, Icon::COMPARE, &name, kept).clicked() {
+                    asset.bake.keep();
                 }
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     if tiles.len() > 1 {
@@ -175,29 +189,38 @@ impl MapsView {
         let corner = rect.center() - self.centre * zoom;
         let square = Rect::from_min_size(corner, Vec2::splat(zoom));
         painter.rect_filled(square, 0.0, p.surface);
-        let picture = asset.bake.picture.clone();
-        if let (Some(picture), Some(tile)) = (picture, tile) {
-            // Only as many pixels as are seen: a large map is a slow upload.
-            let wanted = (zoom * ui.ctx().pixels_per_point()).ceil() as u32;
-            let most = ui.input(|i| i.max_texture_side) as u32;
-            let found = picture.skin.fitting(tile as usize, wanted.min(most), most);
-            let here =
-                |t: &Loaded, side: u32| t.0 == picture.of && t.1 == tile as usize && t.2 == side;
-            if let Some((side, pixels)) = found
-                && !self.texture.as_ref().is_some_and(|t| here(t, side))
-            {
-                let image = egui::ColorImage::from_rgba_unmultiplied([side as usize; 2], pixels);
-                let options = egui::TextureOptions {
-                    magnification: egui::TextureFilter::Nearest,
-                    ..egui::TextureOptions::LINEAR
-                };
-                let texture = ui.ctx().load_texture("baked", image, options);
-                self.texture = Some((picture.of.clone(), tile as usize, side, texture));
-            }
+        let whole = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+        if let (Some(picture), Some(tile)) = (&asset.bake.picture, tile) {
+            load(ui, &mut self.texture, picture, tile as usize, zoom);
         }
         if let Some((_, _, _, texture)) = &self.texture {
-            let whole = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
             painter.image(texture.id(), square, whole, peltit_ui_kit::UNTINTED);
+        }
+        if asset.bake.compared().is_none() {
+            self.kept = None;
+        } else {
+            // The older bake is at the left.
+            let mut left = rect;
+            left.max.x = rect.left() + rect.width() * self.split;
+            let painter = ui.painter_at(left);
+            match (&asset.bake.kept_picture, tile) {
+                (Some(picture), Some(tile)) => {
+                    load(ui, &mut self.kept, picture, tile as usize, zoom);
+                    if let Some((_, _, _, texture)) = &self.kept {
+                        painter.rect_filled(square, 0.0, p.surface);
+                        painter.image(texture.id(), square, whole, peltit_ui_kit::UNTINTED);
+                    }
+                }
+                _ => {
+                    painter.rect_filled(square, 0.0, p.surface_sunken);
+                    let at = left.center();
+                    let text = tr.tr("maps-compare-none");
+                    let font = egui::FontId::proportional(13.0);
+                    painter.text(at, egui::Align2::CENTER_CENTER, text, font, p.text_muted);
+                }
+            }
+            let name = tr.tr("maps-compare-line");
+            crate::view3d::split_handle(ui, rect, &mut self.split, &name);
         }
         painter.rect_stroke(square, 0.0, Stroke::new(1.0, p.border), StrokeKind::Outside);
         if let Some(share) = asset.bake.progress() {
@@ -252,6 +275,27 @@ impl MapsView {
                 });
             });
     }
+}
+
+/// Brings `slot` up to date. Only as many pixels as are seen: a large map
+/// is a slow upload.
+fn load(ui: &Ui, slot: &mut Option<Loaded>, picture: &Picture, tile: usize, zoom: f32) {
+    let wanted = (zoom * ui.ctx().pixels_per_point()).ceil() as u32;
+    let most = ui.input(|i| i.max_texture_side) as u32;
+    let Some((side, pixels)) = picture.skin.fitting(tile, wanted.min(most), most) else {
+        return;
+    };
+    let here = |t: &Loaded| t.0 == picture.of && t.1 == tile && t.2 == side;
+    if slot.as_ref().is_some_and(here) {
+        return;
+    }
+    let image = egui::ColorImage::from_rgba_unmultiplied([side as usize; 2], pixels);
+    let options = egui::TextureOptions {
+        magnification: egui::TextureFilter::Nearest,
+        ..egui::TextureOptions::LINEAR
+    };
+    let texture = ui.ctx().load_texture("baked", image, options);
+    *slot = Some((picture.of.clone(), tile, side, texture));
 }
 
 fn is_normal(thumb: &crate::bake::Thumb) -> bool {

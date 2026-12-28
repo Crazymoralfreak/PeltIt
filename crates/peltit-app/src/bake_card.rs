@@ -122,6 +122,96 @@ fn warning(ui: &mut Ui, text: &str) {
     ui.add(egui::Label::new(text).wrap());
 }
 
+/// What is not the same in the bake that is compared with.
+fn compared(ui: &mut Ui, asset: &Asset, now: &peltit_bake::Baked, tr: &Localizer) {
+    let old = asset
+        .bake
+        .compared()
+        .and_then(|k| k.baked(asset.bake.level));
+    let Some(old) = old else {
+        return;
+    };
+    controls::hint(ui, &tr.tr("bake-compared"));
+    let share = |b: &peltit_bake::Baked| format!("{:.2}%", b.report.total().good() * 100.0);
+    let mut lines = vec![
+        (tr.tr("bake-compared-hits"), share(old), share(now)),
+        (
+            tr.tr("bake-compared-time"),
+            format!("{:.1}", old.report.seconds),
+            format!("{:.1}", now.report.seconds),
+        ),
+    ];
+    lines.extend(differences(&old.settings, &now.settings, tr));
+    for (name, before, after) in lines {
+        ui.label(format!("{name}: {before} → {after}"));
+    }
+}
+
+/// The settings that differ, with what they were and are.
+fn differences(a: &Settings, b: &Settings, tr: &Localizer) -> Vec<(String, String, String)> {
+    let yes = |on: bool| {
+        if on {
+            tr.tr("bake-yes")
+        } else {
+            tr.tr("bake-no")
+        }
+    };
+    let number = |n: u32| n.to_string();
+    let part = |x: f32| format!("{x:.2}");
+    let reach =
+        |r: Option<f32>| r.map_or_else(|| tr.tr("bake-auto"), |r| format!("{:.1}", r * 100.0));
+    let maps = |s: &Settings| {
+        let names: Vec<String> = s.maps.iter().map(|m| map_name(*m, tr)).collect();
+        names.join(", ")
+    };
+    let green = |s: &Settings| if s.flip_y { "DirectX" } else { "OpenGL" }.to_owned();
+    let rays = |s: &Settings| match s.reach {
+        Some(r) => format!("{:.2} / {:.2}", r.front * 100.0, r.back * 100.0),
+        None => tr.tr("bake-auto"),
+    };
+    let show = |s: &Settings| {
+        [
+            (tr.tr("bake-maps"), maps(s)),
+            (tr.tr("textures-size"), number(s.size)),
+            (tr.tr("bake-samples"), number(s.samples)),
+            (tr.tr("bake-padding"), number(s.padding)),
+            (tr.tr("bake-compared-reach"), rays(s)),
+            (tr.tr("bake-match"), tr.tr(match_key(s.matching))),
+            (tr.tr("bake-cull"), yes(s.cull)),
+            (tr.tr("bake-green"), green(s)),
+            (tr.tr("bake-rays"), number(s.rays)),
+            (tr.tr("bake-adaptive"), yes(s.adaptive)),
+            (tr.tr("bake-ao-reach"), reach(s.ao_reach)),
+            (tr.tr("bake-ao-alone"), yes(s.ao_alone)),
+            (tr.tr("bake-curvature-reach"), reach(s.curvature_reach)),
+            (tr.tr("bake-curvature-strength"), part(s.curvature_strength)),
+            (tr.tr("bake-cavity-reach"), reach(s.cavity_reach)),
+            (tr.tr("bake-cavity-strength"), part(s.cavity_strength)),
+            (tr.tr("bake-thickness-reach"), reach(s.thickness_reach)),
+            (tr.tr("bake-id-object"), yes(s.id_by_object)),
+            (tr.tr("bake-cpu"), yes(s.cpu)),
+        ]
+    };
+    let pairs = show(a).into_iter().zip(show(b));
+    let mut out: Vec<_> = pairs
+        .filter(|(old, new)| old.1 != new.1)
+        .map(|((name, old), (_, new))| (name, old, new))
+        .collect();
+    // These are lists or drawn by hand: only that they differ can be said.
+    let others = [
+        (tr.tr("bake-brush"), a.paint != b.paint),
+        (
+            tr.tr("bake-skip-title"),
+            a.skip_materials != b.skip_materials || a.skip_objects != b.skip_objects,
+        ),
+        (tr.tr("bake-transfer-title"), a.transfers != b.transfers),
+        (tr.tr("bake-decals-title"), a.decal != b.decal),
+    ];
+    let changed = others.into_iter().filter(|o| o.1);
+    out.extend(changed.map(|(name, _)| (name, "…".to_owned(), "…".to_owned())));
+    out
+}
+
 /// How the last bake went and what to do about it.
 fn results(ui: &mut Ui, asset: &mut Asset, tr: &Localizer) {
     let p = controls::palette(ui);
@@ -176,6 +266,7 @@ fn results(ui: &mut Ui, asset: &mut Asset, tr: &Localizer) {
         ui,
         &tr.tr_args("bake-time", &[("seconds", &seconds), ("by", &by)]),
     );
+    compared(ui, asset, baked, tr);
     if asset.bake_is_stale() {
         warning(ui, &tr.tr("bake-stale"));
     }
