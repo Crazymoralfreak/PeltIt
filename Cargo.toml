@@ -1,0 +1,33 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "xtask"]
+
+[workspace.package]
+version = "0.0.1"
+authors = ["Mityy"]
+license = "Apache-2.0"
+edition = "2024"
+rust-version = "1.100"
+repository = "https://github.com/Crazymoralfreak/PeltIt"
+
+# MY-82 rule 27: library code returns errors instead of panicking.
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.release]
+# One broken file must not take the program down: jobs catch panics.
+panic = "unwind"
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"

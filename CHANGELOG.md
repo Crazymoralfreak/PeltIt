@@ -6,4 +6,4 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), ver
 
 ### Added
 
-- The repository and its foundation. Nothing is released yet.
+- Foundation: settings with a portable mode, light, dark and high contrast themes with contrast checks, Russian and English text, signed updates, secrets in the system keyring. Nothing is released yet.
