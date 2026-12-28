@@ -397,6 +397,8 @@ impl Asset {
             picked = match same {
                 Some(i) => {
                     (layers[i].name, layers[i].graph) = (name, graph);
+                    // It was tuned for the other one.
+                    layers[i].adjust.clear();
                     i
                 }
                 None if on == Area::All => {

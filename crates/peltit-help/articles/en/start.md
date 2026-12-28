@@ -2,19 +2,20 @@
 
 PeltIt takes a game asset from the model to the engine: unwrapping, baking, textures and export in one window.
 
-This is an early build. Models, UV and baking work already. Textures, materials and export to engines come next.
+This is an early build. Models, UV, baking, materials and textures work already. Export to engines comes next.
 
 ## Your first asset
 
 1. Drop a **High-Poly** and a **Low-Poly** into the window. PeltIt tells them apart by the names of the files.
 2. Press **Bake**. If the Low-Poly has no UV, the program makes one.
 3. Look at the maps on the model and press **Save maps**.
+4. Choose the **Materials** layout, drag a material onto the model and save the textures.
 
 If there is only a High-Poly, **Make from the High-Poly** creates a Low-Poly.
 
 ## Tours
 
-The buttons at the top of this page start short tours on a practice model: the window, import, UV and baking. They do not touch your project.
+The buttons at the top of this page start short tours on a practice model: the window, import, UV, baking and materials. They do not touch your project.
 
 ## Keys
 

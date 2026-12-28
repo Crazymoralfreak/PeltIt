@@ -433,3 +433,69 @@ fn packing_is_checked_and_normals_are_edited() {
     assert!(Image::read(&made).unwrap().data[1] < 32768);
     assert!(w.state().normals.is_none());
 }
+
+/// How long a material and a large canvas take; run it optimised.
+#[test]
+#[ignore = "measures"]
+fn material_times() {
+    let mut w = window([1600.0, 1000.0], settings("en", "light"));
+    let app = w.state_mut();
+    app.asset = sample::baked(None, 6);
+    app.layouts.choose(layout::Preset::Materials.id());
+    w.run_steps(3);
+    until(&mut w, |a| a.asset.bake.progress().is_none());
+    for which in [
+        Builtin::Gold,
+        Builtin::Rust,
+        Builtin::Painted,
+        Builtin::Bricks,
+    ] {
+        let graph = builtin(which);
+        w.state_mut().asset.put_on("M".into(), graph, Area::All);
+        w.step();
+        let start = std::time::Instant::now();
+        until(&mut w, |a| !a.asset.dress.working());
+        let first = start.elapsed();
+        // Only the last steps are counted again.
+        w.state_mut().asset.change_worn(|l| {
+            let adjust = Adjust {
+                strength: 0.5,
+                invert: false,
+            };
+            l[0].adjust.insert(Channel::Roughness, adjust);
+        });
+        w.step();
+        let start = std::time::Instant::now();
+        until(&mut w, |a| !a.asset.dress.working());
+        println!("{which:?}: first {first:?}, changed {:?}", start.elapsed());
+    }
+    // Many nodes on the canvas.
+    w.state_mut().asset.change_worn(|l| {
+        let one = l[0].graph.clone();
+        while l[0].graph.nodes.len() < 200 {
+            for node in &one.nodes {
+                if matches!(node.op, Op::Output { .. }) {
+                    continue;
+                }
+                let n = l[0].graph.nodes.len() as f32;
+                let at = [n % 20.0 * 170.0, (n / 20.0).floor() * 150.0];
+                l[0].graph.add(node.op.clone(), &node.inputs, at);
+            }
+        }
+    });
+    settle(&mut w);
+    let nodes = w.state().asset.worn()[0].graph.nodes.len();
+    let mut times: Vec<f64> = (0..200)
+        .map(|i| {
+            w.hover_at(egui::pos2(700.0 + i as f32, 800.0));
+            let start = std::time::Instant::now();
+            w.step();
+            start.elapsed().as_secs_f64() * 1000.0
+        })
+        .collect();
+    times.sort_by(f64::total_cmp);
+    println!(
+        "{nodes} nodes: middle {:.2} ms, 99% {:.2} ms",
+        times[100], times[197]
+    );
+}

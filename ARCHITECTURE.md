@@ -22,7 +22,9 @@ Rules that shape the code:
 | `peltit-uv` | Seams, LSCM and ABF++, packing, UDIM, stretch |
 | `peltit-xatlas` | A safe wrapper over the xatlas sources |
 | `peltit-bake` | Rays from the Low-Poly to the High-Poly on the graphics card or the processor, all maps, the heat map and the report |
-| `peltit-texture` | Images of 16 bits: reads PNG, JPEG and TGA, writes PNG |
+| `peltit-texture` | Images of 16 bits: reads PNG, JPEG and TGA, writes PNG; maps from photos, normal maps, packed channels |
+| `peltit-graph` | The typed graph of a material and its evaluation, tile by tile with a cache |
+| `peltit-material` | The library, `.peltmat`, folders of maps, MaterialX, glTF, Substance through the user's own tool; materials worn by a model |
 | `peltit-render` | The camera and the 3D view, drawn into a texture |
 | `peltit-settings`, `peltit-secrets`, `peltit-redact`, `peltit-system`, `peltit-update` | Settings and folders, keyring, private names, the system, updates |
 | `probes`, `xtask` | Measurements, checks and release tools |
@@ -41,6 +43,14 @@ Rules that shape the code:
 3. The graphics card works in tiles, so a bake can be cancelled and the window stays alive. If it fails, the processor goes on and the report tells why. The processor is the reference: a test compares both for every map.
 4. The view and the Maps panel share one picture, prepared aside. Tangents for the view come from the same MikkTSpace code as those of the maps.
 5. Files are written next to their final name and renamed; the models and textures of the project are never written over.
+
+## How materials become textures
+
+1. A project keeps the materials on the Low-Poly: a graph for each, its place, repeats and the changes of its channels. Images stay where they are; only their paths are kept.
+2. `Asset::tend_dress` starts a thread once something has changed. The graphs are evaluated in the UV space of the asset on the processor, together with the baked normal and AO, into one set of maps per tile.
+3. The view shows these same maps, so what is seen is what is written: at most 2048 pixels on the screen, 512 while a slider moves, the full size in the files.
+4. Files of materials are not trusted: sizes are limited, paths cannot leave the archive, and a test damages them at random.
+5. `sbsrender` of Adobe is only ever run by a button in the window, because its licence wants a person behind each run. The command line, batches, watched folders and the assistant must not call `peltit_material::substance`.
 
 Meshes are in metres, right-handed, with Y up. Readers convert to that; exporters will convert back.
 

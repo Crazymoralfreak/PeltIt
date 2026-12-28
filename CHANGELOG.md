@@ -32,4 +32,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), ver
 - One High-Poly baked onto many Low-Poly files.
 - Maps on the model in the 3D view, a panel with all maps, and saving them as PNG.
 - A guided tour on fixing a bad bake and a help article on baking.
+- Materials: a library with search, tags, folders and favourites, and 14 materials to start with. A material is dragged onto the whole model, a UV island, or the parts with one material.
+- Import of materials: folders and ZIP archives of textures, `.peltmat`, MaterialX, glTF and GLB. Substance files open through the program of Adobe, if it is installed.
+- A material from a photo: colour, height, normals, roughness, metal and AO, seamless if wanted.
+- Nodes: procedural patterns, wear and dirt from the baked maps, blending, a small picture on every node.
+- A PBR view with five lights and a line between before and after.
+- Textures as PNG with channels packed as ORM, MRAO, MRAE, for Unity or in one's own way, and a check of the packing.
+- A tool for normal maps: DirectX and OpenGL, length, a second map laid on the first.
+- Two bakes compared, with a list of the settings that changed.
+- A guided tour and a help article on materials.
 - Installers, portable archives, SBOM and `latest.json` are built by the release workflow.

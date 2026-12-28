@@ -576,3 +576,92 @@ fn a_substance_is_rendered_by_the_tool_of_the_user() {
     assert!(matches!(stopped, Err(Error::Cancelled)), "{stopped:?}");
     assert!(start.elapsed().as_secs() < 10);
 }
+
+/// Damaged files give an error or a sound material, never a panic.
+/// `PELTIT_FUZZ` sets the number of rounds.
+#[test]
+fn damaged_files_do_no_harm() {
+    let rounds: u64 = std::env::var("PELTIT_FUZZ")
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(400);
+    let dir = tempfile::tempdir().unwrap();
+    let picture = dir.path().join("p_Color.png");
+    image(&picture, &[5000, 5000, 5000]);
+    let library = Library::new(dir.path().join("library"));
+    let entry = library
+        .add(import(&library, &picture).unwrap().remove(0))
+        .unwrap();
+    let own = dir.path().join("a.peltmat");
+    Library::export(&entry, &own).unwrap();
+    let own = fs::read(&own).unwrap();
+    let json = {
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(&own)).unwrap();
+        std::io::read_to_string(zip.by_name("material.json").unwrap()).unwrap()
+    };
+    let mtlx = r#"<materialx version="1.39"><nodegraph name="N">
+        <constant name="a" type="float"><input name="value" type="float" value="0.5"/></constant>
+        <mix name="m" type="float"><input name="fg" type="float" nodename="a"/>
+        <input name="bg" type="float" value="0.1"/><input name="mix" type="float" nodename="a"/></mix>
+        <output name="o" type="float" nodename="m"/></nodegraph>
+        <open_pbr_surface name="S" type="surfaceshader">
+        <input name="base_metalness" type="float" nodegraph="N" output="o"/>
+        <input name="base_color" type="color3" value="1, 0.5, 0"/></open_pbr_surface></materialx>"#;
+    let gltf = r#"{"asset":{"version":"2.0"},"materials":[{"name":"M","pbrMetallicRoughness":
+        {"baseColorFactor":[1,0.5,0,1],"metallicFactor":0.5,"baseColorTexture":{"index":0}}}],
+        "textures":[{"source":0}],"images":[{"uri":"p_Color.png"}]}"#;
+    let samples: [(&str, Vec<u8>); 5] = [
+        ("peltmat", own.clone()),
+        ("json", json.into_bytes()),
+        ("mtlx", mtlx.into()),
+        ("gltf", gltf.into()),
+        ("zip", own),
+    ];
+    let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+    let mut random = move |below: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state % below.max(1) as u64) as usize
+    };
+    for round in 0..rounds {
+        let (kind, whole) = &samples[round as usize % samples.len()];
+        let mut bytes = whole.clone();
+        for _ in 0..=random(4) {
+            let at = random(bytes.len());
+            match random(4) {
+                0 => bytes[at] = random(256) as u8,
+                1 => bytes[at] ^= 1 << random(8),
+                2 => bytes.truncate(at.max(1)),
+                _ => {
+                    let end = (at + random(24)).min(bytes.len());
+                    let piece = bytes[at..end].to_vec();
+                    let to = random(bytes.len());
+                    bytes.splice(to..to, piece);
+                }
+            }
+        }
+        // The text of a material inside of a sound archive.
+        let file = if *kind == "json" {
+            let file = dir.path().join("x.peltmat");
+            archive(&file, &[("material.json", &bytes)]);
+            file
+        } else {
+            let file = dir.path().join(format!("x.{kind}"));
+            fs::write(&file, &bytes).unwrap();
+            file
+        };
+        if file.extension().is_some_and(|e| e == "peltmat") {
+            if let Ok(entry) = library.import(&file) {
+                assert!(entry.material.graph.check().is_ok());
+                library.remove(&entry).unwrap();
+            }
+        } else if let Ok(drafts) = import(&library, &file) {
+            for draft in drafts {
+                assert!(draft.material.graph.check().is_ok());
+            }
+        }
+    }
+    // Nothing is left lying about.
+    assert_eq!(fs::read_dir(library.root()).unwrap().count(), 1);
+}

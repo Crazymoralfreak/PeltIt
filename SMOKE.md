@@ -11,4 +11,9 @@ Manual checks before the release, on top of CI. Each stage of [docs/PLAN.md](doc
 - [ ] A saved problem report holds no private names.
 - [ ] A High-Poly and a Low-Poly are dropped, baked, corrected with the brush and saved with the mouse only.
 - [ ] The window turns the model smoothly while a 4K bake runs.
+- [ ] A material is dragged from the library onto the model, an island and a part; the menu opens by the pointer.
+- [ ] A slider of a material moves smoothly, and the model follows it.
+- [ ] Nodes are joined, moved, copied and removed on the canvas with the mouse only.
+- [ ] A real `.sbsar` and `.sbs` become materials with Substance 3D Designer or the Automation Toolkit; its limits are written down.
+- [ ] The packed textures look the same in Unreal, Unity and Godot as in the view.
 - [ ] With a broken graphics driver the window opens with software rendering.
