@@ -12,4 +12,15 @@ publish = false
 workspace = true
 
 [dependencies]
-keyring = "4.2.0"
+keyring-core = "1.1.1"
+
+# The stores are named one by one: the `keyring` crate still brings a zbus
+# with RUSTSEC-2026-0724.
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-native-keyring-store = "1.1.0"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+apple-native-keyring-store = { version = "1.0.3", features = ["keychain"] }
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+zbus-secret-service-keyring-store = { version = "2.0.0", features = ["crypto-rust"] }

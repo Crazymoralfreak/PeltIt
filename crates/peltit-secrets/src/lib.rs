@@ -9,7 +9,7 @@
 //! touch the keyring of the machine they run on.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 const SERVICE: &str = "PeltIt";
 
@@ -69,9 +69,25 @@ pub trait SecretStore: Send + Sync {
 #[derive(Debug, Default)]
 pub struct SystemStore;
 
+/// Connects to the keyring of this system.
+fn connect() -> keyring_core::Result<()> {
+    #[cfg(target_os = "windows")]
+    keyring_core::set_default_store(windows_native_keyring_store::Store::new()?);
+    #[cfg(target_os = "macos")]
+    keyring_core::set_default_store(apple_native_keyring_store::keychain::Store::new()?);
+    #[cfg(all(unix, not(target_os = "macos")))]
+    keyring_core::set_default_store(zbus_secret_service_keyring_store::Store::new()?);
+    Ok(())
+}
+
 impl SystemStore {
-    fn entry(id: &SecretId) -> Result<keyring::Entry, SecretError> {
-        keyring::Entry::new(SERVICE, &id.account())
+    fn entry(id: &SecretId) -> Result<keyring_core::Entry, SecretError> {
+        static CONNECTED: OnceLock<Result<(), String>> = OnceLock::new();
+        CONNECTED
+            .get_or_init(|| connect().map_err(|e| e.to_string()))
+            .clone()
+            .map_err(SecretError::Unavailable)?;
+        keyring_core::Entry::new(SERVICE, &id.account())
             .map_err(|e| SecretError::Unavailable(e.to_string()))
     }
 }
@@ -80,7 +96,7 @@ impl SecretStore for SystemStore {
     fn get(&self, id: &SecretId) -> Result<Option<String>, SecretError> {
         match Self::entry(id)?.get_password() {
             Ok(value) => Ok(Some(value)),
-            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(keyring_core::Error::NoEntry) => Ok(None),
             Err(e) => Err(SecretError::Unavailable(e.to_string())),
         }
     }
@@ -93,7 +109,7 @@ impl SecretStore for SystemStore {
 
     fn delete(&self, id: &SecretId) -> Result<(), SecretError> {
         match Self::entry(id)?.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Ok(()) | Err(keyring_core::Error::NoEntry) => Ok(()),
             Err(e) => Err(SecretError::Unavailable(e.to_string())),
         }
     }
@@ -144,6 +160,14 @@ mod tests {
         store.delete(&id).unwrap();
         store.delete(&id).unwrap();
         assert_eq!(store.get(&id).unwrap(), None);
+    }
+
+    /// The keyring opens on Windows and macOS runners. An entry is only
+    /// named here, so nothing in the keyring is read or changed.
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    #[test]
+    fn system_keyring_opens() {
+        assert!(SystemStore::entry(&SecretId::ChatKey).is_ok());
     }
 
     #[test]
