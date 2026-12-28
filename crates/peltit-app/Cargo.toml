@@ -12,14 +12,16 @@ publish = false
 workspace = true
 
 [dependencies]
-eframe = { version = "0.38.1", default-features = false, features = ["wgpu", "default_fonts", "accesskit", "links", "persistence", "wayland", "x11"] }
+eframe = { version = "0.38.1", default-features = false, features = ["wgpu", "accesskit", "links", "persistence", "wayland", "x11"] }
 # Without this the window keeps a clipboard of its own, and nothing can be
 # pasted from another program.
 egui-winit = { version = "0.38.1", default-features = false, features = ["clipboard"] }
+# Asks the system for the local time; a time zone table would be 0.2 MB.
+chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
 egui_commonmark = "0.27.0"
 egui_dock = { version = "0.23.0", features = ["serde"] }
 glam = "0.34.4"
-jiff = "1.1.1"
+flate2 = "1.2.0"
 memory-stats = "1.2.0"
 peltit-bake = { path = "../peltit-bake" }
 peltit-i18n = { path = "../peltit-i18n" }
@@ -43,6 +45,10 @@ rfd = "0.18.0"
 ron = "0.12.3"
 serde = { version = "1.0.230", features = ["derive"] }
 zip = { version = "9.10.1", default-features = false, features = ["deflate"] }
+
+[build-dependencies]
+epaint_default_fonts = "0.38.1"
+flate2 = "1.2.0"
 
 [dev-dependencies]
 egui_kittest = { version = "0.38.1", features = ["wgpu", "eframe"] }

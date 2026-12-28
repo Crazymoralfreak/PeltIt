@@ -153,7 +153,7 @@ impl Event {
 
 /// One line of the journal.
 pub struct Entry {
-    pub time: jiff::ZonedDateTime,
+    pub time: chrono::DateTime<chrono::Local>,
     pub event: Event,
 }
 
@@ -165,7 +165,7 @@ impl Entry {
             Level::Warning => "warning",
             Level::Error => "error",
         };
-        let time = self.time.strftime("%Y-%m-%dT%H:%M:%S%:z");
+        let time = self.time.format("%Y-%m-%dT%H:%M:%S%:z");
         let text = self.event.text(english).replace('\n', " ");
         format!("{time} {level} {text}\n")
     }
@@ -175,7 +175,7 @@ impl PeltItApp {
     /// Writes `event` down.
     pub(crate) fn note(&mut self, event: Event) {
         let entry = Entry {
-            time: jiff::ZonedDateTime::now(),
+            time: chrono::Local::now(),
             event,
         };
         if let Some(saver) = &self.saver {
@@ -230,7 +230,7 @@ impl PeltItApp {
         ui.horizontal_top(|ui| {
             let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(18.0), egui::Sense::hover());
             icon.paint(ui.painter(), rect, tone);
-            let time = entry.time.strftime("%H:%M:%S").to_string();
+            let time = entry.time.format("%H:%M:%S").to_string();
             ui.label(egui::RichText::new(time).monospace().color(p.text_muted));
             ui.add(egui::Label::new(entry.event.text(&self.tr)).wrap());
         });

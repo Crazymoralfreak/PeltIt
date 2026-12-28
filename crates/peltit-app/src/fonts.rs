@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The text font: that of the system where its file is known, with a
-//! semi-bold one for headings. The built-in font stands behind it.
+//! semi-bold one for headings. A font of the program stands behind it.
 
+use std::io::Read as _;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
@@ -32,16 +33,40 @@ fn system() -> &'static Option<(Arc<FontData>, Arc<FontData>)> {
     })
 }
 
+/// The fonts that come with the program: for text, empty on Windows, and
+/// with letters of one width.
+fn own() -> [Arc<FontData>; 2] {
+    let unpack = |packed: &[u8]| {
+        let mut bytes = Vec::new();
+        // It was packed by the build: there is nothing in it to fail.
+        let _ = flate2::read::DeflateDecoder::new(packed).read_to_end(&mut bytes);
+        Arc::new(FontData::from_owned(bytes))
+    };
+    static OWN: OnceLock<[Arc<FontData>; 2]> = OnceLock::new();
+    OWN.get_or_init(|| {
+        [
+            unpack(include_bytes!(concat!(env!("OUT_DIR"), "/text"))),
+            unpack(include_bytes!(concat!(env!("OUT_DIR"), "/mono"))),
+        ]
+    })
+    .clone()
+}
+
 /// Binds the fonts of the interface.
 pub fn install(ctx: &egui::Context) {
-    let mut fonts = egui::FontDefinitions::default();
+    let mut fonts = egui::FontDefinitions::empty();
+    let [text_data, mono_data] = own();
     // Arrows and signs the text font lacks are in the monospace one.
-    let mono = fonts
+    let mut text = Vec::new();
+    if !(*text_data.font).as_ref().is_empty() {
+        fonts.font_data.insert("text".into(), text_data);
+        text.push("text".to_owned());
+    }
+    fonts.font_data.insert("mono".into(), mono_data);
+    text.push("mono".to_owned());
+    fonts
         .families
-        .get(&FontFamily::Monospace)
-        .and_then(|names| names.first().cloned());
-    let text = fonts.families.entry(FontFamily::Proportional).or_default();
-    text.extend(mono);
+        .insert(FontFamily::Monospace, vec!["mono".to_owned()]);
     let mut strong = text.clone();
     if let Some((regular_data, strong_data)) = system() {
         text.insert(0, "system".into());
@@ -53,6 +78,7 @@ pub fn install(ctx: &egui::Context) {
             .font_data
             .insert("system-strong".into(), Arc::clone(strong_data));
     }
+    fonts.families.insert(FontFamily::Proportional, text);
     fonts
         .families
         .insert(FontFamily::Name(STRONG.into()), strong);

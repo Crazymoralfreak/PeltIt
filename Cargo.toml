@@ -91,13 +91,7 @@ opt-level = 3
 opt-level = 3
 [profile.release.package.simd-adler32]
 opt-level = 3
-[profile.release.package.serde_json]
-opt-level = 3
 [profile.release.package.base64]
-opt-level = 3
-[profile.release.package.gltf]
-opt-level = 3
-[profile.release.package.gltf-json]
 opt-level = 3
 [profile.release.package.skrifa]
 opt-level = 3
@@ -140,6 +134,10 @@ opt-level = "s"
 [profile.release.package.peltit-ui-kit]
 opt-level = "s"
 [profile.release.package.peltit-help]
+opt-level = "s"
+[profile.release.package.peltit-material]
+opt-level = "s"
+[profile.release.package.peltit-project]
 opt-level = "s"
 [profile.release.package.peltit-i18n]
 opt-level = "s"
