@@ -59,6 +59,14 @@ fn repath(project: &mut Project, change: impl Fn(&Path) -> PathBuf) {
                     *p = change(p);
                 }
             }
+            Op::Material { layers, .. } => {
+                let nodes = layers.iter_mut().flat_map(|l| &mut l.graph.nodes);
+                for node in nodes {
+                    if let peltit_graph::Op::Image { path, .. } = &mut node.op {
+                        *path = change(path);
+                    }
+                }
+            }
             _ => {}
         }
     }

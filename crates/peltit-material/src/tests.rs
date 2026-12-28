@@ -124,7 +124,7 @@ fn a_material_goes_to_others_and_back() {
     let entry = library.save(&entry).unwrap();
     fs::remove_file(&other).unwrap();
     let file = dir.path().join("share.peltmat");
-    library.export(&entry, &file).unwrap();
+    Library::export(&entry, &file).unwrap();
     let second = Library::new(dir.path().join("two"));
     let copy = second.import(&file).unwrap();
     assert_eq!(copy.material.name, entry.material.name);
@@ -329,4 +329,150 @@ fn a_ball_shows_the_material() {
     assert_eq!(at(0, 0)[3], 0);
     assert_eq!(at(32, 32)[3], 255);
     assert!(at(32, 40)[0] > at(32, 40)[2] + 60, "{:?}", at(32, 40));
+}
+
+fn coloured(color: [f32; 3]) -> Graph {
+    let mut graph = Graph::default();
+    let from = graph.add(Op::Color { color }, &[], [0.0; 2]);
+    let end = Op::Output {
+        channel: Channel::BaseColor,
+    };
+    graph.add(end, &[Some(from)], [0.0; 2]);
+    graph
+}
+
+#[test]
+fn each_part_wears_its_own_material_over_the_baked_maps() {
+    use glam::Vec2;
+    use peltit_graph::Baked;
+    // Two islands: the left third and the right third of the map.
+    let quad = |x: f32| {
+        let at = |u: f32, v: f32| Vec2::new(x + u * 0.3, 0.1 + v * 0.8);
+        let (a, b, c, d) = (at(0.0, 0.0), at(1.0, 0.0), at(1.0, 1.0), at(0.0, 1.0));
+        vec![[a, b, c], [a, c, d]]
+    };
+    let part = peltit_mesh::Part {
+        uvs: [quad(0.1), quad(0.6)].concat(),
+        ..Default::default()
+    };
+    let scene = peltit_mesh::Scene {
+        parts: vec![part],
+        ..Default::default()
+    };
+    let (red, blue) = (coloured([1.0, 0.0, 0.0]), coloured([0.0, 0.0, 1.0]));
+    let right = |_: u32, t: u32| t >= 2;
+    let layer = |graph, on| Layer {
+        graph,
+        times: [1, 1],
+        offset: [0.0; 2],
+        on,
+    };
+    let layers = [layer(&red, None), layer(&blue, Some(&right))];
+    let mut engine = Engine::default();
+    let mut shadow = Image::new(8, 8, 1);
+    shadow.data.fill(20000);
+    let baked = std::iter::once((Baked::Ao, (1, std::sync::Arc::new(shadow))));
+    engine.set_baked(baked.collect());
+    let has = |b| b == Baked::Ao;
+    let maps = wear(&mut engine, &layers, &scene, (0, 100, 4), &has, &|| true).unwrap();
+    let base = &maps[&Channel::BaseColor];
+    assert_eq!(base.pixel(20, 50), [65535, 0, 0]);
+    assert_eq!(base.pixel(75, 50), [0, 0, 65535]);
+    // The edge goes on a little beyond the island, and no further.
+    assert_eq!(base.pixel(58, 50), [0, 0, 65535]);
+    assert_eq!(base.pixel(52, 50), [65535, 0, 0]);
+    assert_eq!(maps[&Channel::Ao].pixel(75, 50), [20000]);
+    assert_eq!(maps.len(), Channel::ALL.len());
+    // Without one below, the rest is plain.
+    let maps = wear(
+        &mut engine,
+        &layers[1..],
+        &scene,
+        (0, 100, 0),
+        &has,
+        &|| true,
+    )
+    .unwrap();
+    let base = &maps[&Channel::BaseColor];
+    assert_eq!(base.pixel(20, 50), [32768; 3]);
+    assert_eq!(base.pixel(75, 50), [0, 0, 65535]);
+    // A fault names its layer.
+    let mut broken = blue.clone();
+    let end = Op::Output {
+        channel: Channel::Roughness,
+    };
+    let map = Baked::Thickness;
+    let from = broken.add(Op::Baked { map }, &[], [0.0; 2]);
+    broken.add(end, &[Some(from)], [0.0; 2]);
+    let layers = [layer(&red, None), layer(&broken, Some(&right))];
+    let trouble = wear(&mut engine, &layers, &scene, (0, 16, 0), &has, &|| true).unwrap_err();
+    assert_eq!(trouble.layer, 1);
+}
+
+#[test]
+fn every_material_of_the_program_is_sound() {
+    let mut engine = Engine::default();
+    let mut sheet = Image::new(5 * 160, 3 * 160, 4);
+    for (i, which) in Builtin::ALL.into_iter().enumerate() {
+        let graph = builtin(which);
+        assert_eq!(graph.check(), Ok(()), "{which:?}");
+        assert!(graph.output(Channel::BaseColor).is_some());
+        let image = picture(&mut engine, &graph, 160, &|| true).unwrap();
+        let (left, top) = (i % 5 * 160, i / 5 * 160);
+        for y in 0..160 {
+            let to = ((top + y) * 800 + left) * 4;
+            let from = &image.data[y * 640..][..640];
+            sheet.data[to..to + 640].copy_from_slice(from);
+        }
+    }
+    if let Some(folder) = std::env::var_os("PELTIT_PICTURES") {
+        let file = Path::new(&folder).join("materials.png");
+        sheet.write_png(&file, false).unwrap();
+    }
+}
+
+#[test]
+fn channels_are_packed_as_engines_want_them() {
+    let mut maps = peltit_graph::Maps::new();
+    let mut put = |channel, value: u16| {
+        let mut image = Image::new(4, 4, 1);
+        image.data.fill(value);
+        maps.insert(channel, std::sync::Arc::new(image));
+    };
+    put(Channel::Ao, 60000);
+    put(Channel::Roughness, 20000);
+    put(Channel::Metallic, 5000);
+    let [orm, mrao, mrae, mask, smooth] = Scheme::known();
+    let first = |s: &Scheme| s.pack(&maps).unwrap().pixel(1, 1).to_vec();
+    assert_eq!(first(&orm), [60000, 20000, 5000]);
+    assert_eq!(first(&mrao), [5000, 20000, 60000]);
+    assert_eq!(first(&mrae), [5000, 20000, 60000, 0]);
+    assert_eq!(first(&mask), [5000, 60000, 0, 45535]);
+    assert_eq!(first(&smooth), [5000, 5000, 5000, 45535]);
+    assert!(Scheme::known().iter().all(Scheme::is_sound));
+    let bad = Scheme {
+        name: "../x".to_owned(),
+        ..orm
+    };
+    assert!(!bad.is_sound());
+}
+
+#[test]
+fn a_set_in_an_archive_can_be_looked_over() {
+    let dir = tempfile::tempdir().unwrap();
+    let picture = dir.path().join("p.png");
+    image(&picture, &[5000, 5000, 5000]);
+    let bytes = fs::read(&picture).unwrap();
+    let file = dir.path().join("Плитка.zip");
+    archive(&file, &[("a_Color.png", &bytes), ("a_Rough.png", &bytes)]);
+    let library = Library::new(dir.path().join("library"));
+    let mut found = look(&library, &[file]).unwrap().unwrap();
+    assert_eq!(found.sets[0].name, "Плитка");
+    let role = &mut found.sets[0].files[1].role;
+    assert_eq!(std::mem::replace(role, Role::Ao), Role::Roughness);
+    let entry = library.add(found.sets[0].draft()).unwrap();
+    drop(found);
+    let channels: Vec<Channel> = seen(&entry.material).into_keys().collect();
+    assert_eq!(channels, [Channel::BaseColor, Channel::Ao]);
+    assert_eq!(fs::read_dir(library.root()).unwrap().count(), 1);
 }

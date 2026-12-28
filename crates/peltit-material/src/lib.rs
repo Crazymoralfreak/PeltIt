@@ -5,20 +5,26 @@
 //! in them is trusted: sizes are limited and paths stay in their folder.
 
 mod ball;
+mod builtin;
 mod import;
 mod library;
 mod mtlx;
 mod names;
+mod scheme;
+mod wear;
 
 use std::path::PathBuf;
 
 use peltit_graph::{Channel, Graph, ImageKind, Op};
 use serde::{Deserialize, Serialize};
 
-pub use ball::ball;
-pub use import::{Set, SetFile, import, sets};
+pub use ball::{ball, picture};
+pub use builtin::{Builtin, material as builtin};
+pub use import::{Found, Set, SetFile, import, look, sets};
 pub use library::{Entry, Library};
 pub use names::{Role, guess};
+pub use scheme::{Fill, Scheme};
+pub use wear::{Layer, Trouble, island, wear};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -52,6 +58,11 @@ pub struct Material {
     pub name: String,
     #[serde(default)]
     pub tags: Vec<String>,
+    /// A folder of the library; it is not one on the disk.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub folder: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub favourite: bool,
     pub graph: Graph,
 }
 
@@ -81,7 +92,7 @@ pub struct Draft {
 }
 
 impl Draft {
-    fn new(name: &str) -> Self {
+    pub fn new(name: &str) -> Self {
         Self {
             material: Material {
                 name: name.to_owned(),
@@ -93,7 +104,7 @@ impl Draft {
     }
 
     /// Adds an image; the same file is taken once.
-    fn file(&mut self, stem: &str, extension: &str, bytes: Bytes) -> PathBuf {
+    pub fn file(&mut self, stem: &str, extension: &str, bytes: Bytes) -> PathBuf {
         if let Some((name, _)) = self.files.iter().find(|(_, b)| *b == bytes) {
             return PathBuf::from(name);
         }
@@ -115,7 +126,7 @@ impl Draft {
     }
 
     /// Fills a channel by the image `path`.
-    fn channel(&mut self, channel: Channel, path: PathBuf, kind: ImageKind, invert: bool) {
+    pub fn channel(&mut self, channel: Channel, path: PathBuf, kind: ImageKind, invert: bool) {
         let graph = &mut self.material.graph;
         if graph.output(channel).is_some() {
             return;

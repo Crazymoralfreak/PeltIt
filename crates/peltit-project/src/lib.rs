@@ -16,6 +16,8 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use peltit_bake::Settings as Bake;
+use peltit_graph::Graph;
+use peltit_material::Scheme;
 use peltit_mesh::{Frame, Repair};
 use peltit_uv::Settings;
 use serde::{Deserialize, Serialize};
@@ -25,7 +27,7 @@ pub use history::History;
 
 /// The version of the file. It grows when an older PeltIt could not read
 /// the file rightly.
-pub const FORMAT: u32 = 1;
+pub const FORMAT: u32 = 2;
 pub const EXTENSION: &str = "peltit";
 
 /// What a model is for.
@@ -81,6 +83,93 @@ pub enum Op {
         #[serde(flatten)]
         how: Box<Bake>,
     },
+    /// Puts materials on the Low-Poly; the baked maps come from its input.
+    Material {
+        layers: Vec<Worn>,
+        #[serde(default)]
+        textures: Textures,
+    },
+}
+
+/// Which part of the model a material covers.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Area {
+    #[default]
+    All,
+    /// What has this material in the file of the model.
+    Material { name: String },
+    /// The island of this triangle of a part. It holds as long as the
+    /// triangles are those of `shape`.
+    Island {
+        part: u32,
+        triangle: u32,
+        shape: u64,
+    },
+}
+
+/// A material on the model. Later ones cover those before them.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Worn {
+    pub name: String,
+    pub graph: Graph,
+    #[serde(default)]
+    pub on: Area,
+    /// How often its images and noises repeat across the map.
+    #[serde(default = "once")]
+    pub times: [u32; 2],
+    #[serde(default)]
+    pub offset: [f32; 2],
+    #[serde(default)]
+    pub hidden: bool,
+}
+
+/// How the textures of the materials are written.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Textures {
+    /// None: as large as the baked maps.
+    pub size: Option<u32>,
+    /// Green of the normals down, as DirectX and Unreal want it.
+    pub flip_y: bool,
+    /// Images that hold several channels.
+    pub packed: Vec<Scheme>,
+}
+
+impl Textures {
+    fn is_sound(&self) -> bool {
+        self.size.is_none_or(|s| (16..=16384).contains(&s))
+            && self.packed.len() <= 32
+            && self.packed.iter().all(Scheme::is_sound)
+    }
+}
+
+fn once() -> [u32; 2] {
+    [1, 1]
+}
+
+impl Worn {
+    /// As many as fit into the bits of a pixel's mask.
+    pub const MOST: usize = 32;
+
+    pub fn new(name: String, graph: Graph, on: Area) -> Self {
+        Self {
+            name,
+            graph,
+            on,
+            times: once(),
+            offset: [0.0; 2],
+            hidden: false,
+        }
+    }
+
+    fn check(&self) -> Result<(), String> {
+        let times = self.times.iter().all(|t| (1..=512).contains(t));
+        if !times || !self.offset.iter().all(|o| (0.0..=1.0).contains(o)) {
+            return Err(format!("the material {} has senseless numbers", self.name));
+        }
+        self.graph.check()
+    }
 }
 
 /// Levels of detail after the first one.
@@ -116,7 +205,11 @@ impl Op {
     fn inputs(&self) -> std::ops::RangeInclusive<usize> {
         match self {
             Op::Model { .. } => 0..=0,
-            Op::Repair { .. } | Op::Unwrap { .. } | Op::Reduce { .. } | Op::Levels { .. } => 1..=1,
+            Op::Repair { .. }
+            | Op::Unwrap { .. }
+            | Op::Reduce { .. }
+            | Op::Levels { .. }
+            | Op::Material { .. } => 1..=1,
             Op::Bake { .. } => 1..=4,
         }
     }
@@ -189,23 +282,26 @@ impl Project {
         self.chain(slot).into_iter().flatten().last()
     }
 
-    /// What is made from the Low-Poly: UV, levels, maps.
-    fn made(&self) -> [Option<u32>; 3] {
+    /// What is made from the Low-Poly: UV, levels, maps, materials.
+    fn made(&self) -> [Option<u32>; 4] {
         let Some(end) = self.end(Slot::Low) else {
-            return [None; 3];
+            return [None; 4];
         };
         let of = |id: u32, wanted| self.after(id, wanted).map(|n| n.id);
         let uv = of(end, |o| matches!(o, Op::Unwrap { .. }));
         let last = uv.unwrap_or(end);
         let levels = of(last, |o| matches!(o, Op::Levels { .. }));
         let last = levels.unwrap_or(last);
-        [uv, levels, of(last, |o| matches!(o, Op::Bake { .. }))]
+        let bake = of(last, |o| matches!(o, Op::Bake { .. }));
+        let last = bake.unwrap_or(last);
+        let material = of(last, |o| matches!(o, Op::Material { .. }));
+        [uv, levels, bake, material]
     }
 
     /// Joins what is made from the Low-Poly anew after a change.
-    fn join(&mut self, [uv, levels, bake]: [Option<u32>; 3]) {
+    fn join(&mut self, [uv, levels, bake, material]: [Option<u32>; 4]) {
         let Some(mut last) = self.end(Slot::Low) else {
-            let gone = [uv, levels, bake];
+            let gone = [uv, levels, bake, material];
             self.nodes.retain(|n| !gone.contains(&Some(n.id)));
             return;
         };
@@ -220,6 +316,10 @@ impl Project {
             node.inputs = std::iter::once(last)
                 .chain(others.into_iter().flatten())
                 .collect();
+            last = node.id;
+        }
+        if let Some(node) = self.nodes.iter_mut().find(|n| Some(n.id) == material) {
+            node.inputs = vec![last];
         }
         self.sort();
     }
@@ -316,6 +416,35 @@ impl Project {
         self.set_made(2, how.map(|how| Op::Bake { how: Box::new(how) }));
     }
 
+    /// The materials on the Low-Poly, the lowest first.
+    pub fn materials(&self) -> &[Worn] {
+        match self.made()[3].and_then(|id| self.node(id)).map(|n| &n.op) {
+            Some(Op::Material { layers, .. }) => layers,
+            _ => &[],
+        }
+    }
+
+    pub fn set_materials(&mut self, layers: Vec<Worn>) {
+        let textures = self.textures();
+        let op = (!layers.is_empty()).then_some(Op::Material { layers, textures });
+        self.set_made(3, op);
+    }
+
+    pub fn textures(&self) -> Textures {
+        match self.made()[3].and_then(|id| self.node(id)).map(|n| &n.op) {
+            Some(Op::Material { textures, .. }) => textures.clone(),
+            _ => Textures::default(),
+        }
+    }
+
+    pub fn set_textures(&mut self, how: Textures) {
+        let id = self.made()[3];
+        let node = self.nodes.iter_mut().find(|n| Some(n.id) == id);
+        if let Some(Op::Material { textures, .. }) = node.map(|n| &mut n.op) {
+            *textures = how;
+        }
+    }
+
     fn set_made(&mut self, at: usize, op: Option<Op>) {
         let Some(end) = self.end(Slot::Low) else {
             return;
@@ -369,7 +498,13 @@ impl Project {
             if !seen.insert(node.id) {
                 return Err(format!("node {} is there twice", node.id));
             }
+            if let Op::Material { layers, .. } = &node.op {
+                layers.iter().try_for_each(Worn::check)?;
+            }
             let sound = match &node.op {
+                Op::Material { layers, textures } => {
+                    (1..=Worn::MOST).contains(&layers.len()) && textures.is_sound()
+                }
                 Op::Unwrap { how } => how.is_sound(),
                 Op::Bake { how } => how.is_sound(),
                 Op::Levels { what } => what.is_sound(),

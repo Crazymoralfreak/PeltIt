@@ -97,6 +97,22 @@ impl Graph {
         sound
     }
 
+    /// Whether what goes into a channel comes from a baked map.
+    pub fn takes(&self, channel: Channel, wanted: Baked) -> bool {
+        let mut left: Vec<u32> = self.output(channel).map(|n| n.id).into_iter().collect();
+        let mut seen = BTreeSet::new();
+        while let Some(id) = left.pop() {
+            let Some(node) = self.node(id).filter(|_| seen.insert(id)) else {
+                continue;
+            };
+            if matches!(node.op, Op::Baked { map } if map == wanted) {
+                return true;
+            }
+            left.extend(node.inputs.iter().flatten());
+        }
+        false
+    }
+
     /// The nodes so that each stands behind those it takes from.
     pub fn order(&self) -> Result<Vec<u32>, Refusal> {
         let by_id: BTreeMap<u32, &Node> = self.nodes.iter().map(|n| (n.id, n)).collect();

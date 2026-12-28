@@ -45,6 +45,11 @@ pub struct View3d {
     pub camera: Camera,
     pub shading: Shading,
     pub wires: bool,
+    /// The light of the material, and how far it is turned.
+    pub place: peltit_render::Place,
+    pub turn: f32,
+    /// Left of it the model is bare clay: from 0 to 1 of the width.
+    pub split: Option<f32>,
     /// Show the whole model in the next frame, when the size is known.
     pub fit: bool,
     pub marked: Option<Fault>,
@@ -58,6 +63,7 @@ fn shading_key(shading: Shading) -> &'static str {
         Shading::Checker => "view-checker",
         Shading::Facing => "view-facing",
         Shading::Skin => "view-skin",
+        Shading::Material => "view-material",
     }
 }
 

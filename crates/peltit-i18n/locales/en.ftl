@@ -472,6 +472,7 @@ view-heat = Heat map of the rays
 view-hint = Right button turns, middle button moves, wheel zooms
 view-isometric = Isometric
 view-left = Left
+view-material = With the material
 view-normals = Normals
 view-orthographic = Without perspective
 view-picked = { $part }: polygon { $number }

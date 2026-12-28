@@ -15,6 +15,7 @@ use crate::{Bytes, Draft, Error, Material, io};
 
 const FORMAT: u32 = 1;
 const ABOUT: &str = "material.json";
+const THUMB: &str = "thumbnail.png";
 const ABOUT_LIMIT: u64 = 16 << 20;
 /// What an archive may hold.
 const MOST_FILES: usize = 2000;
@@ -182,6 +183,19 @@ impl Library {
         Self::open(&entry.folder)
     }
 
+    /// The small picture that was kept, if the material is not newer.
+    pub fn thumb(entry: &Entry) -> Option<peltit_texture::Image> {
+        let time = |name| fs::metadata(entry.folder.join(name)).ok()?.modified().ok();
+        let fresh = time(THUMB)? >= time(ABOUT)?;
+        let image = peltit_texture::Image::read(&entry.folder.join(THUMB)).ok()?;
+        (fresh && image.channels == 4).then_some(image)
+    }
+
+    pub fn keep_thumb(entry: &Entry, image: &peltit_texture::Image) {
+        // Without it, it is only made again.
+        let _ = image.write_png(&entry.folder.join(THUMB), false);
+    }
+
     /// Takes a material out of the library, with its files.
     pub fn remove(&self, entry: &Entry) -> Result<(), Error> {
         // Only a folder that is right in the library.
@@ -192,8 +206,10 @@ impl Library {
     }
 
     /// Writes a `.peltmat` for others.
-    pub fn export(&self, entry: &Entry, to: &Path) -> Result<(), Error> {
+    pub fn export(entry: &Entry, to: &Path) -> Result<(), Error> {
         let mut material = entry.material.clone();
+        // Where it lies here is of no use to others.
+        (material.folder, material.favourite) = (String::new(), false);
         let mut files = Vec::new();
         for path in images(&mut material) {
             let from = path.clone();
@@ -238,6 +254,7 @@ impl Library {
 }
 
 /// Goes away with all in it unless it was given a name.
+#[derive(Debug)]
 pub(crate) struct Scratch(pub PathBuf);
 
 impl Drop for Scratch {

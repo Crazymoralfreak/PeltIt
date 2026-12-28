@@ -142,6 +142,54 @@ pub fn sets(files: &[PathBuf]) -> Vec<Set> {
     out
 }
 
+/// The sets of images in a folder, an archive or among files, to be looked
+/// over before they become materials.
+#[derive(Debug)]
+pub struct Found {
+    pub sets: Vec<Set>,
+    /// What an archive was unpacked to, as long as it is needed.
+    _scratch: Option<crate::library::Scratch>,
+}
+
+/// Looks for sets of images; None if the files say themselves what the
+/// materials are, so there is nothing to look over.
+pub fn look(library: &Library, paths: &[PathBuf]) -> Result<Option<Found>, Error> {
+    let mut files = Vec::new();
+    let mut scratch = None;
+    let mut name = None;
+    for path in paths {
+        if path.is_dir() {
+            files_in(path, DEPTH, &mut files)?;
+        } else if extension(path) == "zip" && paths.len() == 1 {
+            let place = library.scratch()?;
+            unpack(path, &place.0)?;
+            files_in(&place.0, DEPTH, &mut files)?;
+            name = Some(stem(path));
+            scratch = Some(place);
+        } else {
+            files.push(path.clone());
+        }
+    }
+    files.sort();
+    let is_image = |f: &PathBuf| EXTENSIONS.contains(&extension(f).as_str());
+    if files.iter().any(|f| extension(f) == "mtlx") || !files.iter().any(is_image) {
+        return Ok(None);
+    }
+    let mut sets = sets(&files);
+    if let Some(name) = name {
+        let only = sets.len() == 1;
+        for set in &mut sets {
+            if only || set.name.starts_with(".new-") {
+                set.name.clone_from(&name);
+            }
+        }
+    }
+    Ok(Some(Found {
+        sets,
+        _scratch: scratch,
+    }))
+}
+
 fn from_gltf(path: &Path) -> Result<Vec<Draft>, Error> {
     let found = gltf_materials::materials(path).map_err(|e| Error::Damaged(e.to_string()))?;
     let drafts = found.into_iter().map(|m| {

@@ -206,7 +206,7 @@ fn senseless_graphs_are_refused() {
             "{bad}"
         );
     }
-    let newer = r#"{"format":2,"nodes":[{"id":1,"op":"dance"}]}"#;
+    let newer = r#"{"format":99,"nodes":[{"id":1,"op":"dance"}]}"#;
     assert!(matches!(read(&packed(newer), None), Err(Error::Newer)));
 }
 
@@ -259,4 +259,50 @@ fn damaged_files_do_no_harm() {
             let _ = Slot::ALL.map(|s| loaded.project.source(s));
         }
     }
+}
+
+#[test]
+fn materials_stand_behind_the_maps_and_move_with_the_folder() {
+    use peltit_graph::{Channel, Graph, ImageKind};
+    let dir = tempfile::tempdir().unwrap();
+    let mut project = example(dir.path());
+    let mut graph = Graph::default();
+    let image = peltit_graph::Op::Image {
+        path: dir.path().join("rust.png"),
+        kind: ImageKind::Color,
+    };
+    let image = graph.add(image, &[], [0.0; 2]);
+    let end = peltit_graph::Op::Output {
+        channel: Channel::BaseColor,
+    };
+    graph.add(end, &[Some(image)], [9.0; 2]);
+    let on = Area::Island {
+        part: 0,
+        triangle: 4,
+        shape: u64::MAX,
+    };
+    let layers = vec![
+        Worn::new("a".to_owned(), graph.clone(), Area::All),
+        Worn::new("b".to_owned(), graph, on),
+    ];
+    project.set_materials(layers.clone());
+    let last = |p: &Project| (p.nodes().last().unwrap().clone(), p.nodes().len());
+    let (node, count) = last(&project);
+    let before = project.nodes()[count - 2].clone();
+    assert!(matches!(before.op, Op::Bake { .. }) && node.inputs == [before.id]);
+    // They stay when the maps go, and go with the Low-Poly.
+    project.set_bake(None);
+    assert_eq!(project.materials(), layers);
+    project.set_bake(Some(Bake::default()));
+    assert_eq!(project.materials(), layers);
+    let file = dir.path().join("p.peltit");
+    save(&file, &project, None).unwrap();
+    assert_eq!(load(&file).unwrap().project, project);
+    let bytes = write(&project, Some(dir.path()), None).unwrap();
+    let far = read(&bytes, Some(Path::new("far"))).unwrap().project;
+    let nodes = &far.materials()[0].graph.nodes;
+    let is_far = |p: &Path| p == Path::new("far").join("rust.png");
+    assert!(matches!(&nodes[0].op, peltit_graph::Op::Image { path, .. } if is_far(path)));
+    project.set_source(Slot::Low, None);
+    assert!(project.materials().is_empty());
 }

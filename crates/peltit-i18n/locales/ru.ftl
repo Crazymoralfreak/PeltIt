@@ -472,6 +472,7 @@ view-heat = Тепловая карта лучей
 view-hint = Правая кнопка вращает, средняя двигает, колесо приближает
 view-isometric = Изометрия
 view-left = Слева
+view-material = С материалом
 view-normals = Нормали
 view-orthographic = Без перспективы
 view-picked = { $part }: полигон { $number }

@@ -3,9 +3,11 @@
 //! A small picture of a material: a ball in the light of a studio, counted
 //! without a graphics card, so a thread can make it.
 
+use std::sync::Arc;
+
 use glam::{Vec2, Vec3};
-use peltit_graph::{Channel, Maps};
-use peltit_texture::{to_linear, to_srgb};
+use peltit_graph::{Baked, Channel, Engine, Failure, Graph, Maps, noise};
+use peltit_texture::{Field, Image, to_linear, to_srgb};
 use rayon::prelude::*;
 
 /// The way to each lamp, how small it is, its strength.
@@ -88,4 +90,39 @@ pub fn ball(maps: &Maps, side: u32) -> Vec<u8> {
             }
         });
     out
+}
+
+/// A material as a ball of `side` pixels. What would be baked for a model is
+/// made up, so that worn edges show here too.
+pub fn picture(
+    engine: &mut Engine,
+    graph: &Graph,
+    side: u32,
+    go_on: &dyn Fn() -> bool,
+) -> Result<Image, Failure> {
+    const SIZE: u32 = 256;
+    let curvature = Field::make(SIZE, SIZE, |x, y| {
+        let at = Vec2::new(x as f32, y as f32) / SIZE as f32 * 5.0;
+        0.5 + 0.5 * noise::perlin(at, 5, 3).max(0.0)
+    });
+    let mut flat = Image::new(4, 4, 3);
+    let pixels = flat.data.as_chunks_mut::<3>().0;
+    pixels.fill([32768, 32768, u16::MAX]);
+    let mut white = Image::new(4, 4, 1);
+    white.data.fill(u16::MAX);
+    let white = Arc::new(white);
+    let baked = [
+        (Baked::Curvature, Arc::new(curvature.image())),
+        (Baked::Normal, Arc::new(flat)),
+        (Baked::Ao, Arc::clone(&white)),
+        (Baked::Thickness, Arc::clone(&white)),
+        (Baked::Cavity, white),
+    ];
+    engine.set_baked(baked.into_iter().map(|(k, i)| (k, (0, i))).collect());
+    let maps = engine.maps(graph, SIZE, go_on)?;
+    let mut out = Image::new(side, side, 4);
+    let pixels = ball(&maps, side);
+    let pairs = out.data.iter_mut().zip(pixels);
+    pairs.for_each(|(to, v)| *to = u16::from(v) * 257);
+    Ok(out)
 }

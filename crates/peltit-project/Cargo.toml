@@ -14,6 +14,8 @@ workspace = true
 
 [dependencies]
 peltit-bake = { path = "../peltit-bake" }
+peltit-graph = { path = "../peltit-graph" }
+peltit-material = { path = "../peltit-material" }
 peltit-mesh = { path = "../peltit-mesh" }
 peltit-uv = { path = "../peltit-uv" }
 serde = { version = "1.0.230", features = ["derive"] }

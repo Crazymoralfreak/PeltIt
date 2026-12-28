@@ -3698,6 +3698,8 @@ name = "peltit-project"
 version = "0.0.1"
 dependencies = [
  "peltit-bake",
+ "peltit-graph",
+ "peltit-material",
  "peltit-mesh",
  "peltit-uv",
  "serde",
