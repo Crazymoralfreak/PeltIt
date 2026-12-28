@@ -10,3 +10,8 @@ repository checks come from ShapeIt
 same author.
 
 The third-party libraries PeltIt is built from keep their own licences.
+
+crates/peltit-xatlas/vendor holds the unchanged source of xatlas
+(https://github.com/jpcy/xatlas), MIT licence: Copyright (c) 2018-2020
+Jonathan Young; Copyright (c) 2013 Thekla, Inc; Copyright NVIDIA Corporation
+2006, Ignacio Castano. The licence text is at the top of its files.
