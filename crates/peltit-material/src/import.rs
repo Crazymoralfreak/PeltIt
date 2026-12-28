@@ -190,6 +190,28 @@ pub fn look(library: &Library, paths: &[PathBuf]) -> Result<Option<Found>, Error
     }))
 }
 
+/// The sets of the images that a tool has put into `folder` of `scratch`.
+pub(crate) fn found_in(
+    scratch: crate::library::Scratch,
+    folder: &Path,
+    name: &str,
+) -> Result<Found, Error> {
+    let mut files = Vec::new();
+    files_in(folder, DEPTH, &mut files)?;
+    files.sort();
+    let mut sets = sets(&files);
+    if sets.is_empty() {
+        return Err(Error::Empty);
+    }
+    if let [only] = &mut sets[..] {
+        only.name = name.to_owned();
+    }
+    Ok(Found {
+        sets,
+        _scratch: Some(scratch),
+    })
+}
+
 fn from_gltf(path: &Path) -> Result<Vec<Draft>, Error> {
     let found = gltf_materials::materials(path).map_err(|e| Error::Damaged(e.to_string()))?;
     let drafts = found.into_iter().map(|m| {

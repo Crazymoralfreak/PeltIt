@@ -6,11 +6,12 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use eframe::egui::{self, TextureHandle, Ui};
 use peltit_graph::Channel;
 use peltit_i18n::Localizer;
+use peltit_material::substance::{self, Wanted};
 use peltit_material::{Error, Found, Material, Role, ball};
 use peltit_texture::photo::{self, Settings, Slope};
 use peltit_texture::{Image, normals};
@@ -18,10 +19,11 @@ use peltit_ui_kit::Icon;
 use peltit_ui_kit::controls::{self, Button, DialogAnswer, Kind, fold};
 
 use crate::PeltItApp;
-use crate::asset::file_name;
+use crate::asset::{Ask, file_name};
 use crate::material_card::{channel_name, slider};
 use crate::parameters::{choice, row};
 use crate::shelf::{Id, Shelf, ShelfNews};
+use crate::uv_card::chooser;
 
 /// The side of the pictures in the dialog of a photo.
 const SMALL: u32 = 384;
@@ -32,6 +34,29 @@ pub enum Dialog {
     Edit(Edit),
     Delete(Id, String),
     Photo(Box<Photo>),
+    Substance(Substance),
+}
+
+pub struct Substance {
+    file: PathBuf,
+    size: u32,
+    preset: String,
+    /// A line for each value.
+    values: String,
+    /// What the tool told, or why something failed.
+    told: Option<Result<String, String>>,
+    /// What stops the tool while it works.
+    working: Option<Arc<AtomicBool>>,
+    number: u64,
+}
+
+impl Drop for Substance {
+    fn drop(&mut self) {
+        // Closed: nobody waits for the maps.
+        if let Some(stop) = &self.working {
+            stop.store(true, Ordering::Relaxed);
+        }
+    }
 }
 
 pub struct Edit {
@@ -119,6 +144,18 @@ fn pictures(photo: &Image, how: &Settings) -> Vec<(Option<Channel>, u32, Vec<u8>
 }
 
 impl Dialog {
+    pub fn substance(file: PathBuf) -> Self {
+        Self::Substance(Substance {
+            file,
+            size: 2048,
+            preset: String::new(),
+            values: String::new(),
+            told: None,
+            working: None,
+            number: NUMBER.fetch_add(1, Ordering::Relaxed) + 1,
+        })
+    }
+
     pub fn edit(id: Id, material: &Material) -> Self {
         Self::Edit(Edit {
             id,
@@ -130,6 +167,59 @@ impl Dialog {
 }
 
 impl Shelf {
+    pub fn described(&mut self, number: u64, result: Result<String, String>) {
+        if let Some(Dialog::Substance(s)) = &mut self.dialog
+            && s.number == number
+        {
+            s.working = None;
+            s.told = Some(result);
+        }
+    }
+
+    pub fn rendered(&mut self, number: u64, result: Result<Found, String>) {
+        let Some(Dialog::Substance(s)) = &mut self.dialog else {
+            return;
+        };
+        if s.number != number {
+            return;
+        }
+        s.working = None;
+        match result {
+            Ok(found) => self.dialog = Some(Dialog::Sets(found)),
+            Err(reason) => s.told = Some(Err(reason)),
+        }
+    }
+
+    /// Lets the tool of Adobe tell of the file, or render it. Only ever
+    /// called by a button: their terms want a person behind each run.
+    fn run_substance(&self, ctx: &egui::Context, s: &mut Substance, tool: PathBuf, render: bool) {
+        let Some(library) = self.library.clone() else {
+            return;
+        };
+        let stop = Arc::new(AtomicBool::new(false));
+        s.working = Some(Arc::clone(&stop));
+        let (file, number) = (s.file.clone(), s.number);
+        let lines = s.values.lines().map(str::trim).filter(|l| !l.is_empty());
+        let how = Wanted {
+            size: s.size,
+            preset: s.preset.clone(),
+            values: lines.map(str::to_owned).collect(),
+        };
+        let (send, wake) = (self.news.0.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let go_on = || !stop.load(Ordering::Relaxed);
+            let news = if render {
+                let found = substance::render(&library, &file, Some(&tool), &how, &go_on);
+                ShelfNews::Rendered(number, found)
+            } else {
+                let told = substance::describe(&library, &file, Some(&tool), &go_on);
+                ShelfNews::Described(number, told)
+            };
+            let _ = send.send(news);
+            wake.request_repaint();
+        });
+    }
+
     /// Opens the dialog that makes a material from a photo.
     pub fn photo(&mut self, ctx: &egui::Context, path: PathBuf) {
         let name = path.file_stem().unwrap_or_default();
@@ -365,6 +455,53 @@ fn photo_body(ui: &mut Ui, photo: &mut Photo, tr: &Localizer) {
     });
 }
 
+/// Whether the user wants to show the tool, or to see what it tells.
+fn substance_body(ui: &mut Ui, s: &mut Substance, found: bool, tr: &Localizer) -> (bool, bool) {
+    let (mut show, mut describe) = (false, false);
+    ui.label(file_name(&s.file));
+    if !found {
+        controls::hint(ui, &tr.tr("substance-missing"));
+        let button = Button::new(tr.tr("substance-show")).icon(Icon::FOLDER);
+        return (ui.add(button).clicked(), false);
+    }
+    row(ui, |ui| {
+        let sizes = [512, 1024, 2048, 4096, 8192];
+        if let Some(size) = chooser(ui, &tr.tr("textures-size"), s.size, &sizes) {
+            s.size = size;
+        }
+    });
+    text_line(ui, &tr.tr("substance-preset"), &mut s.preset);
+    let label = controls::hint(ui, &tr.tr("substance-values")).id;
+    let edit = egui::TextEdit::multiline(&mut s.values)
+        .desired_rows(3)
+        .desired_width(f32::INFINITY);
+    ui.add(edit).labelled_by(label);
+    if s.working.is_some() {
+        row(ui, |ui| {
+            ui.spinner();
+            controls::hint(ui, &tr.tr("substance-working"));
+        });
+    } else {
+        row(ui, |ui| {
+            let button = Button::new(tr.tr("substance-describe")).icon(Icon::INFO);
+            describe = ui.add(button).clicked();
+            let button = Button::new(tr.tr("substance-show")).icon(Icon::FOLDER);
+            show = ui.add(button).clicked();
+        });
+    }
+    match &s.told {
+        Some(Ok(text)) => {
+            ui.add(egui::Label::new(egui::RichText::new(text).monospace()).selectable(true));
+        }
+        Some(Err(reason)) => {
+            let p = controls::palette(ui);
+            ui.add(egui::Label::new(egui::RichText::new(reason).color(p.danger)).wrap());
+        }
+        None => {}
+    }
+    (show, describe)
+}
+
 impl PeltItApp {
     pub(crate) fn shelf_dialogs(&mut self, ctx: &egui::Context) {
         self.shelf.tend_photo(ctx);
@@ -380,9 +517,17 @@ impl PeltItApp {
                 tr.tr("shelf-delete"),
                 controls::DIALOG,
             ),
+            Dialog::Substance(_) => (tr.tr("substance-title"), tr.tr("substance-render"), WIDE),
             Dialog::Photo(_) => (tr.tr("photo-title"), tr.tr("shelf-add"), WIDE),
         };
+        let tool = match &dialog {
+            Dialog::Substance(_) => {
+                substance::find("sbsrender", self.settings.substance.as_deref())
+            }
+            _ => None,
+        };
         let ready = match &dialog {
+            Dialog::Substance(s) => tool.is_some() && s.working.is_none(),
             Dialog::Sets(found) => found.sets.iter().any(|s| {
                 let used = s.files.iter().any(|f| f.role != Role::Unused);
                 used && !s.name.trim().is_empty()
@@ -396,6 +541,7 @@ impl PeltItApp {
         } else {
             Kind::Primary
         };
+        let (mut show, mut describe) = (false, false);
         let (mut yes, mut no) = (false, false);
         let answer = controls::dialog(
             ctx,
@@ -415,6 +561,9 @@ impl PeltItApp {
                     ui.add(egui::Label::new(text).wrap());
                 }
                 Dialog::Photo(photo) => photo_body(ui, photo, tr),
+                Dialog::Substance(s) => {
+                    (show, describe) = substance_body(ui, s, tool.is_some(), tr);
+                }
             },
             |ui| {
                 let button = Button::new(main).kind(kind);
@@ -422,6 +571,15 @@ impl PeltItApp {
                 no = ui.add(Button::new(tr.tr("dialog-cancel"))).clicked();
             },
         );
+        if show {
+            self.asset.ask = Some(Ask::SubstanceTool);
+        }
+        if let (Dialog::Substance(s), Some(tool)) = (&mut dialog, tool)
+            && (yes || describe)
+        {
+            self.shelf.run_substance(ctx, s, tool, yes);
+            yes = false;
+        }
         if yes {
             self.finish(ctx, dialog);
         } else if !no && answer == DialogAnswer::Open {
@@ -448,6 +606,8 @@ impl PeltItApp {
                 material.tags = tags.filter(|t| !t.is_empty()).map(str::to_owned).collect();
             }),
             Dialog::Delete(id, _) => self.shelf.delete(&id),
+            // Its maps come as a dialog of their own.
+            Dialog::Substance(_) => Ok(()),
             Dialog::Photo(photo) => {
                 self.shelf.keep_photo(ctx, &photo);
                 Ok(())

@@ -70,6 +70,9 @@ pub enum ShelfNews {
     Found(Found),
     Exported(Result<(), Error>),
     Photo(u64, Box<crate::shelf_dialogs::Shot>),
+    /// What the tool of Adobe told of a file.
+    Described(u64, Result<String, Error>),
+    Rendered(u64, Result<Found, Error>),
 }
 
 /// Which materials are shown.
@@ -266,6 +269,16 @@ impl Shelf {
         let Some(library) = self.library.clone() else {
             return;
         };
+        let substance = |p: &PathBuf| {
+            let end = p.extension().map(|e| e.to_ascii_lowercase());
+            end.is_some_and(|e| e == "sbsar" || e == "sbs")
+        };
+        if let [file] = &paths[..]
+            && substance(file)
+        {
+            self.dialog = Some(Dialog::substance(file.clone()));
+            return;
+        }
         self.busy += 1;
         let (send, wake) = (self.news.0.clone(), ctx.clone());
         std::thread::spawn(move || {
@@ -780,6 +793,14 @@ impl PeltItApp {
                     };
                     self.say(level, text);
                 }
+                ShelfNews::Described(number, result) => {
+                    let result = result.map_err(|e| self.material_error(&e));
+                    self.shelf.described(number, result);
+                }
+                ShelfNews::Rendered(number, result) => {
+                    let result = result.map_err(|e| self.material_error(&e));
+                    self.shelf.rendered(number, result);
+                }
                 ShelfNews::Photo(number, shot) => self.shelf.photo_news(ctx, number, *shot),
             }
         }
@@ -821,6 +842,8 @@ impl PeltItApp {
             Error::Empty => tr.tr("shelf-error-empty"),
             Error::Painter => tr.tr("shelf-error-painter"),
             Error::Substance => tr.tr("shelf-error-substance"),
+            Error::Tool(reason) => tr.tr_args("shelf-error-tool", &[("reason", reason)]),
+            Error::Cancelled => tr.tr("shelf-error-cancelled"),
         }
     }
 }

@@ -234,6 +234,8 @@ pub enum Ask {
     Materials,
     MaterialFolder,
     Photo,
+    /// Where `sbsrender` of Adobe is.
+    SubstanceTool,
     /// Where to write the material that is picked in the library.
     MaterialAs,
     /// An image for a node, or for a new one on the canvas.
@@ -760,6 +762,9 @@ impl PeltItApp {
                     files,
                     ask @ (Ask::Materials | Ask::MaterialFolder | Ask::Photo | Ask::MaterialAs),
                 ) => self.shelf.picked(ctx, files, ask),
+                News::Picked(files, Ask::SubstanceTool) => {
+                    self.settings.substance = files.into_iter().next();
+                }
                 News::Picked(files, Ask::Models(slot)) => self.open_models(ctx, files, slot),
                 News::Picked(files, ask) => self.maps_picked(ctx, files, ask),
                 News::Unwrapped(job, result) => self.asset.uv_news(job, *result),
@@ -1033,7 +1038,9 @@ impl PeltItApp {
                 | Ask::ChannelImage(_)
                 | Ask::NodeImage(_)
         );
-        let dialog = if ask == Ask::Materials {
+        let dialog = if ask == Ask::SubstanceTool {
+            dialog.set_title(self.tr.tr("substance-show"))
+        } else if ask == Ask::Materials {
             dialog
                 .set_title(self.tr.tr("shelf-import-files"))
                 .add_filter(self.tr.tr("shelf-files"), &crate::shelf::FILES)

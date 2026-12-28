@@ -501,3 +501,78 @@ fn a_set_in_an_archive_can_be_looked_over() {
     assert_eq!(channels, [Channel::BaseColor, Channel::Ao]);
     assert_eq!(fs::read_dir(library.root()).unwrap().count(), 1);
 }
+
+/// Stands in for the program of Adobe: writes maps where it is started, and
+/// what it was asked for.
+#[cfg(any(windows, unix))]
+fn fake(dir: &Path, picture: &Path, wait: bool) -> PathBuf {
+    let picture = picture.display();
+    #[cfg(windows)]
+    let (name, text) = (
+        "sbsrender.cmd",
+        if wait {
+            "@ping -n 60 127.0.0.1 > nul".to_owned()
+        } else {
+            format!(
+                "@if %1==info echo PRESET Wet\r\n@if %1==info exit /b 0\r\n@copy /y \"{picture}\" g_basecolor.png > nul\r\n@copy /y \"{picture}\" g_roughness.png > nul\r\n@echo %* > ..\\..\\args.txt\r\n"
+            )
+        },
+    );
+    #[cfg(unix)]
+    let (name, text) = (
+        "sbsrender",
+        if wait {
+            "#!/bin/sh\nexec sleep 60\n".to_owned()
+        } else {
+            format!(
+                "#!/bin/sh\nif [ \"$1\" = info ]; then echo PRESET Wet; exit 0; fi\ncp '{picture}' g_basecolor.png\ncp '{picture}' g_roughness.png\necho \"$@\" > ../../args.txt\n"
+            )
+        },
+    );
+    let file = dir.join(name);
+    fs::write(&file, text).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    file
+}
+
+#[test]
+fn a_substance_is_rendered_by_the_tool_of_the_user() {
+    use crate::substance::{Wanted, describe, find, render};
+    let dir = tempfile::tempdir().unwrap();
+    let picture = dir.path().join("p.png");
+    image(&picture, &[5000, 5000, 5000]);
+    let tool = fake(dir.path(), &picture, false);
+    let library = Library::new(dir.path().join("library"));
+    let file = dir.path().join("Wet stone.sbsar");
+    fs::write(&file, "x").unwrap();
+    assert_eq!(find("sbsrender", Some(&tool)), Some(tool.clone()));
+    let told = describe(&library, &file, Some(&tool), &|| true).unwrap();
+    assert!(told.contains("PRESET Wet"), "{told}");
+    let how = Wanted {
+        size: 1024,
+        preset: "Wet".to_owned(),
+        values: vec!["dirt@0.5".to_owned()],
+    };
+    let found = render(&library, &file, Some(&tool), &how, &|| true).unwrap();
+    assert_eq!(found.sets.len(), 1);
+    assert_eq!(found.sets[0].name, "Wet stone");
+    let roles: Vec<Role> = found.sets[0].files.iter().map(|f| f.role).collect();
+    assert_eq!(roles, [Role::BaseColor, Role::Roughness]);
+    let args = fs::read_to_string(dir.path().join("library/args.txt")).unwrap();
+    for part in ["$outputsize@10,10", "dirt@0.5", "--use-preset", "Wet"] {
+        assert!(args.contains(part), "{args}");
+    }
+    drop(found);
+
+    // One that never ends is stopped at once.
+    let slow = fake(dir.path(), &picture, true);
+    let start = std::time::Instant::now();
+    let go_on = || start.elapsed().as_millis() < 200;
+    let stopped = render(&library, &file, Some(&slow), &how, &go_on);
+    assert!(matches!(stopped, Err(Error::Cancelled)), "{stopped:?}");
+    assert!(start.elapsed().as_secs() < 10);
+}

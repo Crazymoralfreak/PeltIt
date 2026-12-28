@@ -11,6 +11,7 @@ mod library;
 mod mtlx;
 mod names;
 mod scheme;
+pub mod substance;
 mod wear;
 
 use std::path::PathBuf;
@@ -41,9 +42,13 @@ pub enum Error {
     /// Only Substance Painter opens these.
     #[error("smart materials of Substance Painter are closed to other programs")]
     Painter,
-    /// They need a program of Adobe.
-    #[error("Substance files are not supported yet")]
+    /// They need a program of Adobe, which is not there.
+    #[error("sbsrender of Adobe is needed to open Substance files")]
     Substance,
+    #[error("the tool of Adobe failed: {0}")]
+    Tool(String),
+    #[error("stopped")]
+    Cancelled,
 }
 
 fn io(file: &std::path::Path) -> impl FnOnce(std::io::Error) -> Error + '_ {

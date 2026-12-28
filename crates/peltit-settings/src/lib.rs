@@ -148,6 +148,8 @@ pub struct Settings {
     /// How far each guided tour went, by its id.
     pub tours: BTreeMap<String, TourProgress>,
     pub updates: UpdateSettings,
+    /// Where `sbsrender` of Adobe is, if the user has shown it.
+    pub substance: Option<PathBuf>,
 }
 
 /// The step a tour goes on from, and whether it was once passed to the end.
@@ -185,6 +187,7 @@ impl Default for Settings {
             tours: BTreeMap::new(),
             updates: UpdateSettings::default(),
             crash_seen: None,
+            substance: None,
         }
     }
 }
