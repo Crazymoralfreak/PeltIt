@@ -112,3 +112,226 @@ jobs:
       - uses: EmbarkStudios/cargo-deny-action@v2
         with:
           command: check ${{ matrix.checks }}
+
+  # MY-82 rules 11 and 29: the installer installs into a path with spaces and
+  # Cyrillic letters, the program starts from there, an update over it keeps
+  # the settings, and the uninstaller leaves no files of the program.
+  installer:
+    name: Installer (Windows x64)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Rust
+        run: |
+          rustup update stable
+          rustup default stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: installer
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-packager@0.11.8
+
+      - name: Build the installer
+        run: |
+          cargo build --release --locked -p peltit
+          cargo packager --release --formats nsis -p peltit
+
+      - name: Installer size
+        shell: bash
+        run: |
+          mkdir -p budget
+          cargo xtask measure-size installer_size "$(find dist -name '*-setup.exe' | head -n1)" budget/installer.json
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: budget-installer
+          path: budget/
+
+      - name: Install, start, update, uninstall
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $setup = Get-ChildItem dist -Recurse -Filter '*-setup.exe' | Select-Object -First 1
+          $dir = Join-Path $env:LOCALAPPDATA 'Тест PeltIt'
+          Start-Process $setup.FullName -ArgumentList '/S', "/D=$dir" -Wait
+          foreach ($f in 'peltit.exe', 'uninstall.exe', 'NOTICE', 'LICENSE') {
+            if (-not (Test-Path (Join-Path $dir $f))) { throw "missing after install: $f" }
+          }
+          $p = Start-Process (Join-Path $dir 'peltit.exe') -ArgumentList '--version' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "peltit --version exited with $($p.ExitCode)" }
+          # The window must start and stay up.
+          $w = Start-Process (Join-Path $dir 'peltit.exe') -PassThru
+          Start-Sleep -Seconds 8
+          if ($w.HasExited) { throw "the window exited with $($w.ExitCode)" }
+          $layout = Join-Path $env:APPDATA 'PeltIt\config\settings.toml'
+          New-Item -ItemType Directory -Force (Split-Path $layout) | Out-Null
+          Set-Content $layout 'ui_scale = 125'
+          # The next installer over the running program, as an update runs it:
+          # it closes the program, replaces it and starts it again.
+          Start-Process $setup.FullName -ArgumentList '/P', '/R' -Wait
+          if (-not $w.HasExited) { throw 'the old window still runs after the update' }
+          for ($i = 0; $i -lt 20 -and -not ($n = Get-Process peltit -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Seconds 1 }
+          if (-not $n) { throw 'the program did not start again after the update' }
+          if ($n.Path -ne (Join-Path $dir 'peltit.exe')) { throw "started from $($n.Path)" }
+          if ((Get-Content $layout -Raw) -notmatch '125') { throw 'the update lost the settings' }
+          Stop-Process -Id $n.Id
+          Start-Sleep -Seconds 2
+          Start-Process (Join-Path $dir 'uninstall.exe') -ArgumentList '/S' -Wait
+          # The uninstaller copies itself away and finishes in the background.
+          for ($i = 0; $i -lt 30 -and (Test-Path $dir); $i++) { Start-Sleep -Seconds 1 }
+          if (Test-Path $dir) {
+            Get-ChildItem $dir -Recurse | ForEach-Object { $_.FullName }
+            throw 'files left after uninstall'
+          }
+
+  # BUDGET.toml (MY-82 rule 22): start time, idle frames and memory of the
+  # window, measured by the program itself (`--measure`), and its size. The
+  # runners have no graphics card, so the window draws in software.
+  bench:
+    name: Start and idle (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows x64
+            os: windows-latest
+          - name: macOS
+            os: macos-latest
+          - name: Linux
+            os: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Linux libraries and a software Vulkan
+        if: runner.os == 'Linux'
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libwayland-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-x11-0 mesa-vulkan-drivers xvfb
+
+      - name: Rust
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: bench
+
+      - name: Build
+        run: cargo build --release --locked -p peltit
+
+      # A portable copy in a folder with a space and Cyrillic letters, so the
+      # measurement leaves nothing in the runner's profile.
+      - name: Measure
+        shell: bash
+        run: |
+          dir="$RUNNER_TEMP/Тест PeltIt"
+          mkdir -p "$dir" budget
+          exe=peltit; [ "$RUNNER_OS" = Windows ] && exe=peltit.exe
+          cp "target/release/$exe" "$dir/"
+          touch "$dir/portable"
+          run() { if [ "$RUNNER_OS" = Linux ]; then xvfb-run -a "$@"; else "$@"; fi; }
+          for i in 1 2 3; do
+            run "$dir/$exe" --software-render --measure "$dir/run-$i.json"
+            cat "$dir/run-$i.json"
+          done
+          # The best of three: the runners are shared and noisy.
+          py=python3; command -v python3 >/dev/null 2>&1 || py=python
+          $py - "$dir" budget/run.json <<'PY'
+          import json, sys, glob
+          runs = [json.load(open(f)) for f in sorted(glob.glob(sys.argv[1] + '/run-*.json'))]
+          best = {k: min(r[k] for r in runs) for k in runs[0]}
+          json.dump(best, open(sys.argv[2], 'w'))
+          print(best)
+          PY
+          cargo xtask measure-size binary_size "target/release/$exe" budget/size.json
+          test "$($py -c "import json; print(json.load(open('budget/run.json'))['idle_wakeups'])")" = "0.0"
+
+      - uses: actions/upload-artifact@v7
+        if: runner.os == 'Windows'
+        with:
+          name: budget-bench
+          path: budget/
+
+  budget:
+    name: Budgets
+    needs: [bench, installer]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: budget-*
+          path: budget
+          merge-multiple: true
+
+      # Rule 23: no more than regression_pct worse than master.
+      - name: Numbers of master
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          id=$(gh run list -R "$GITHUB_REPOSITORY" -w CI -b master -s success -L 1 --json databaseId -q '.[0].databaseId')
+          [ -n "$id" ] && gh run download "$id" -R "$GITHUB_REPOSITORY" -n budget -D budget/baseline
+
+      - name: Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: budget
+
+      - name: Check
+        run: cargo xtask budget budget
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: budget
+          path: |
+            budget/*.json
+
+  # MY-82 rule 25: everything works without a network. The tests run again in
+  # a network namespace with no interfaces but loopback.
+  offline:
+    name: Tests without network
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Linux libraries of the window and a software Vulkan
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libwayland-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev mesa-vulkan-drivers
+
+      - name: Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: offline
+
+      - name: Build the tests
+        run: cargo test --workspace --locked --no-run
+
+      - name: Run them offline
+        run: |
+          # A new namespace has loopback down; bring it up, as on any
+          # computer: some programs talk to themselves over 127.0.0.1.
+          sudo unshare --net -- sh -c 'ip link set lo up && exec sudo -u "$0" env "PATH=$1" HOME="$2" CARGO_HOME="$3" cargo test --workspace --locked --offline' \
+            "$USER" "$PATH" "$HOME" "${CARGO_HOME:-$HOME/.cargo}"

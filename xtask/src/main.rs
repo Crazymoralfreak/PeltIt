@@ -54,9 +54,17 @@ fn main() -> ExitCode {
         "icons" => icons(&root),
         "keygen" => keygen(&root, Path::new(&arg)),
         "sign" => sign(Path::new(&arg)),
+        "portable" => portable(&root, &arg),
+        "manifest" => manifest(&root, Path::new(&arg)),
+        "measure-size" => {
+            let file = std::env::args().nth(3).unwrap_or_default();
+            let out = std::env::args().nth(4).unwrap_or_default();
+            measure_size(&arg, Path::new(&file), Path::new(&out))
+        }
+        "budget" => budget(&root, Path::new(&arg)),
         _ => {
             eprintln!(
-                "usage: cargo xtask <i18n-check | theme-check | files-check | icons | keygen <file> | sign <file>>"
+                "usage: cargo xtask <i18n-check | theme-check | files-check | icons | keygen <file> | sign <file> | portable <triple> | manifest <dir> | measure-size <id> <file> <out.json> | budget <dir>>"
             );
             return ExitCode::from(2);
         }
@@ -305,6 +313,277 @@ fn render_icon(tree: &resvg::usvg::Tree, size: u32) -> Option<resvg::tiny_skia::
         &mut pixmap.as_mut(),
     );
     Some(pixmap)
+}
+
+fn version(root: &Path) -> String {
+    let text = fs::read_to_string(root.join("Cargo.toml")).unwrap_or_default();
+    Regex::new(r#"(?m)^version = "([^"]+)""#)
+        .ok()
+        .and_then(|re| re.captures(&text).map(|c| c[1].to_owned()))
+        .unwrap_or_else(|| "0.0.0".to_owned())
+}
+
+fn portable(root: &Path, triple: &str) -> Vec<String> {
+    use std::io::Write as _;
+    if triple.is_empty() {
+        return vec!["give the target triple, e.g. x86_64-pc-windows-msvc".into()];
+    }
+    let exe_name = if triple.contains("windows") {
+        "peltit.exe"
+    } else {
+        "peltit"
+    };
+    let exe = root
+        .join("target")
+        .join(triple)
+        .join("release")
+        .join(exe_name);
+    if !exe.is_file() {
+        return vec![format!(
+            "{} is missing; build it with --release --target {triple}",
+            exe.display()
+        )];
+    }
+    let dist = root.join("dist");
+    if let Err(e) = fs::create_dir_all(&dist) {
+        return vec![format!("dist: {e}")];
+    }
+    let zip_path = dist.join(format!("PeltIt-{}-{triple}-portable.zip", version(root)));
+    let file = match fs::File::create(&zip_path) {
+        Ok(f) => f,
+        Err(e) => return vec![format!("{}: {e}", zip_path.display())],
+    };
+    let mut zip = zip::ZipWriter::new(file);
+    let options = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+    let executable = options.unix_permissions(0o755);
+    let entries: Vec<(String, PathBuf, bool)> = vec![
+        (format!("PeltIt/{exe_name}"), exe, true),
+        ("PeltIt/LICENSE".into(), root.join("LICENSE"), false),
+        ("PeltIt/NOTICE".into(), root.join("NOTICE"), false),
+    ];
+    let mut problems = Vec::new();
+    for (name, path, exec) in entries {
+        let data = match fs::read(&path) {
+            Ok(d) => d,
+            Err(e) => {
+                problems.push(format!("{}: {e}", path.display()));
+                continue;
+            }
+        };
+        let result = zip
+            .start_file(name, if exec { executable } else { options })
+            .map_err(|e| e.to_string())
+            .and_then(|()| zip.write_all(&data).map_err(|e| e.to_string()));
+        if let Err(e) = result {
+            problems.push(e);
+        }
+    }
+    // The marker that makes the copy keep its settings in ./data.
+    let marker = zip
+        .start_file("PeltIt/portable", options)
+        .map_err(|e| e.to_string())
+        .and_then(|()| {
+            zip.write_all(b"Settings of this copy are kept in the data folder next to it.\n")
+                .map_err(|e| e.to_string())
+        });
+    if let Err(e) = marker {
+        problems.push(e);
+    }
+    if let Err(e) = zip.finish() {
+        problems.push(e.to_string());
+    }
+    if problems.is_empty() {
+        println!("{}", rel(root, &zip_path));
+    }
+    problems
+}
+
+/// Update files per platform key of `latest.json`, by file name ending.
+const UPDATE_FILES: [(&str, &str); 6] = [
+    ("windows-x86_64", "-setup.exe"),
+    ("windows-aarch64", "-setup.exe"),
+    ("darwin-x86_64", ".app.tar.gz"),
+    ("darwin-aarch64", ".app.tar.gz"),
+    ("linux-x86_64", ".AppImage"),
+    ("linux-aarch64", ".AppImage"),
+];
+
+fn json_string(s: &str) -> String {
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => {}
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn manifest(root: &Path, dir: &Path) -> Vec<String> {
+    let version = version(root);
+    let base = format!("https://github.com/Crazymoralfreak/PeltIt/releases/download/v{version}");
+    let notes = fs::read_to_string(dir.join("notes.md")).unwrap_or_default();
+    let mut platforms = Vec::new();
+    let mut problems = Vec::new();
+    for (platform, ending) in UPDATE_FILES {
+        let name = format!("PeltIt-{version}-{platform}{ending}");
+        if !dir.join(&name).is_file() {
+            continue;
+        }
+        match fs::read_to_string(dir.join(format!("{name}.sig"))) {
+            Ok(sig) => platforms.push(format!(
+                "    {}: {{\n      \"signature\": {},\n      \"url\": {}\n    }}",
+                json_string(platform),
+                json_string(sig.trim()),
+                json_string(&format!("{base}/{name}"))
+            )),
+            Err(e) => problems.push(format!("{name}.sig: {e}")),
+        }
+    }
+    if platforms.is_empty() {
+        problems.push(format!("no update files in {}", dir.display()));
+    }
+    let date = std::process::Command::new("git")
+        .args(["log", "-1", "--format=%cI"])
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+        .unwrap_or_default();
+    let text = format!(
+        "{{\n  \"version\": {},\n  \"notes\": {},\n  \"pub_date\": {},\n  \"platforms\": {{\n{}\n  }}\n}}\n",
+        json_string(&version),
+        json_string(notes.trim()),
+        json_string(&date),
+        platforms.join(",\n")
+    );
+    if problems.is_empty()
+        && let Err(e) = fs::write(dir.join("latest.json"), text)
+    {
+        problems.push(format!("latest.json: {e}"));
+    }
+    problems
+}
+
+/// Writes `{"<id>": <size of file in MB>}` for `budget`.
+fn measure_size(id: &str, file: &Path, out: &Path) -> Vec<String> {
+    let size = match fs::metadata(file) {
+        Ok(m) => m.len() as f64 / (1024.0 * 1024.0),
+        Err(e) => return vec![format!("{}: {e}", file.display())],
+    };
+    let json = serde_json::json!({ id: (size * 10.0).round() / 10.0 });
+    match fs::write(out, format!("{json}\n")) {
+        Ok(()) => {
+            println!("{id} = {size:.1} MB");
+            Vec::new()
+        }
+        Err(e) => vec![format!("{}: {e}", out.display())],
+    }
+}
+
+/// Measurements of one run: every `*.json` in a folder, merged.
+fn read_measurements(dir: &Path) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+    let mut all = serde_json::Map::new();
+    let entries = fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().is_some_and(|e| e == "json") {
+            let text = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            match serde_json::from_str::<serde_json::Value>(&text) {
+                Ok(serde_json::Value::Object(map)) => all.extend(map),
+                _ => return Err(format!("{}: not a JSON object", path.display())),
+            }
+        }
+    }
+    Ok(all)
+}
+
+/// Checks the measurements in `dir` against `BUDGET.toml`: an enforced
+/// budget fails when it is exceeded, when it was not measured, and when it
+/// grew by more than `regression_pct` against `dir/baseline` (master).
+fn budget(root: &Path, dir: &Path) -> Vec<String> {
+    let text = match fs::read_to_string(root.join("BUDGET.toml")) {
+        Ok(t) => t,
+        Err(e) => return vec![format!("BUDGET.toml: {e}")],
+    };
+    let table: toml::Table = match text.parse() {
+        Ok(t) => t,
+        Err(e) => return vec![format!("BUDGET.toml: {e}")],
+    };
+    let measured = match read_measurements(dir) {
+        Ok(m) => m,
+        Err(e) => return vec![e],
+    };
+    let baseline_dir = dir.join("baseline");
+    let baseline = if baseline_dir.is_dir() {
+        read_measurements(&baseline_dir).unwrap_or_default()
+    } else {
+        serde_json::Map::new()
+    };
+    let pct = table
+        .get("regression_pct")
+        .and_then(toml::Value::as_float)
+        .or_else(|| {
+            table
+                .get("regression_pct")
+                .and_then(toml::Value::as_integer)
+                .map(|i| i as f64)
+        })
+        .unwrap_or(10.0);
+    let mut problems = Vec::new();
+    let Some(budgets) = table.get("budget").and_then(toml::Value::as_table) else {
+        return vec!["BUDGET.toml: no [budget.*] tables".into()];
+    };
+    for (id, b) in budgets {
+        let enforced = b
+            .get("enforced")
+            .and_then(toml::Value::as_bool)
+            .unwrap_or(true);
+        // Unit and the slack below which a change is noise.
+        let (limit, unit, slack) = if let Some(v) = number(b.get("limit_ms")) {
+            (v, "ms", 50.0)
+        } else if let Some(v) = number(b.get("limit_mb")) {
+            (v, "MB", 2.0)
+        } else if let Some(v) = number(b.get("limit")) {
+            (v, "", 0.0)
+        } else {
+            problems.push(format!("{id}: no limit"));
+            continue;
+        };
+        let Some(value) = measured.get(id).and_then(serde_json::Value::as_f64) else {
+            if enforced {
+                problems.push(format!("{id}: enforced but not measured"));
+            } else {
+                println!("{id}: not measured (not enforced)");
+            }
+            continue;
+        };
+        let mut line = format!("{id}: {value} {unit} (limit {limit} {unit})");
+        let mut failed = value > limit;
+        if let Some(before) = baseline.get(id).and_then(serde_json::Value::as_f64) {
+            line.push_str(&format!(", master {before} {unit}"));
+            if value > before * (1.0 + pct / 100.0) && value - before > slack {
+                line.push_str(&format!(", grew more than {pct}%"));
+                failed = true;
+            }
+        }
+        if failed && enforced {
+            problems.push(line);
+        } else {
+            println!("{line}{}", if enforced { "" } else { " (not enforced)" });
+        }
+    }
+    problems
+}
+
+fn number(v: Option<&toml::Value>) -> Option<f64> {
+    v.and_then(|v| v.as_float().or_else(|| v.as_integer().map(|i| i as f64)))
 }
 
 const B64: base64::engine::GeneralPurpose = base64::engine::general_purpose::STANDARD;

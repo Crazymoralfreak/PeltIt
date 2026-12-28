@@ -7,7 +7,7 @@ regression_pct = 10
 [budget.cold_start]
 description = "From process start to the first ready screen"
 limit_ms = 1000
-enforced = false
+enforced = true
 
 [budget.frame_time_p99]
 description = "99th percentile frame time of the window and the viewport"
@@ -17,11 +17,21 @@ enforced = false
 [budget.idle_wakeups]
 description = "Repaints per minute with the window open and no input"
 limit = 0
-enforced = false
+enforced = true
 
 [budget.binary_size]
 description = "Release executable, without downloaded models"
 limit_mb = 25
+enforced = true
+
+[budget.installer_size]
+description = "Installer for Windows"
+limit_mb = 25
+enforced = true
+
+[budget.idle_memory]
+description = "Memory of the empty window, drawn in software"
+limit_mb = 300
 enforced = false
 
 [budget.bake_normal_gpu]
