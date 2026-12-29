@@ -34,6 +34,10 @@ pub type Maps = BTreeMap<Channel, Arc<Image>>;
 
 type Stamp = (PathBuf, Option<SystemTime>, u64);
 
+/// Lays an image that repeats on a model; true for one that holds normals.
+/// The number changes with what it does.
+pub type Wrap = (u64, Arc<dyn Fn(&Image, bool) -> Image + Send + Sync>);
+
 /// Keeps the textures of the last run.
 #[derive(Default)]
 pub struct Engine {
@@ -43,6 +47,8 @@ pub struct Engine {
     /// Baked maps of the asset, with green up in the normals, and a number
     /// that changes with them.
     baked: HashMap<Baked, (u64, Arc<Image>)>,
+    /// What noises, patterns and images go through before all else.
+    pub wrap: Option<Wrap>,
 }
 
 impl Engine {
@@ -114,7 +120,11 @@ impl Engine {
                     let inputs: Vec<Option<Arc<Image>>> =
                         (0..3).map(|i| done.get(&get(i)?).cloned()).collect();
                     let kind = kinds.get(&id).copied().unwrap_or(Kind::Grey);
-                    self.make(id, &node.op, &inputs, kind, size)?
+                    let image = self.make(id, &node.op, &inputs, kind, size)?;
+                    match self.wrap.as_ref().filter(|_| node.op.repeats()) {
+                        Some((_, wrap)) => Arc::new(wrap(&image, kind == Kind::Normal)),
+                        None => image,
+                    }
                 }
             };
             self.made.insert(key, Arc::clone(&image));
@@ -147,6 +157,9 @@ impl Engine {
             Op::Image { path, .. } => stamp(path).hash(&mut hash),
             Op::Baked { map } => self.baked.get(map).map(|b| b.0).hash(&mut hash),
             _ => {}
+        }
+        if node.op.repeats() {
+            self.wrap.as_ref().map(|w| w.0).hash(&mut hash);
         }
         hash.finish()
     }
@@ -559,17 +572,6 @@ fn ramp(from: &Field, stops: &[(f32, [f32; 3])]) -> Image {
 }
 
 fn blended(below: &Image, above: &Image, mask: Option<&Field>, mode: Mode, amount: f32) -> Image {
-    let one = |a: f32, b: f32| match mode {
-        Mode::Mix => b,
-        Mode::Multiply => a * b,
-        Mode::Screen => 1.0 - (1.0 - a) * (1.0 - b),
-        Mode::Overlay if a < 0.5 => 2.0 * a * b,
-        Mode::Overlay => 1.0 - 2.0 * (1.0 - a) * (1.0 - b),
-        Mode::Add => a + b,
-        Mode::Subtract => a - b,
-        Mode::Darken => a.min(b),
-        Mode::Lighten => a.max(b),
-    };
     let n = usize::from(below.channels).max(1);
     let mut out = below.clone();
     out.data
@@ -580,7 +582,7 @@ fn blended(below: &Image, above: &Image, mask: Option<&Field>, mode: Mode, amoun
             let share = amount * mask.and_then(|m| m.data.get(i)).copied().unwrap_or(1.0);
             for (to, b) in to.iter_mut().zip(above) {
                 let (a, b) = (f32::from(*to) / 65535.0, f32::from(*b) / 65535.0);
-                *to = unit(a + (one(a, b).clamp(0.0, 1.0) - a) * share);
+                *to = unit(a + (mode.of(a, b) - a) * share);
             }
         });
     out

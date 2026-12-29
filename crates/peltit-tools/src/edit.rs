@@ -193,8 +193,15 @@ fn changed(base: &Op, values: &Map<String, Value>, shelves: &Shelves) -> Result<
                 value_of(&preset)
             }
             ("material", "layers", Value::Array(layers)) => {
+                let old = whole["layers"].as_array().cloned().unwrap_or_default();
                 let layers = layers.iter().map(|layer| match layer {
                     Value::String(name) => {
+                        // One that is there stays as it is: with what the
+                        // user has painted and set.
+                        let mut there = old.iter().enumerate();
+                        if let Some((_, kept)) = there.find(|(i, l)| layer_word(*i, l) == *name) {
+                            return Ok(kept.clone());
+                        }
                         let worn = shelves.material(name).map_err(wrong)?;
                         Ok(value_of(&worn))
                     }
@@ -356,6 +363,14 @@ fn step(
     Ok(())
 }
 
+/// What a layer is called to a model; one of the brush may have no name.
+fn layer_word(number: usize, layer: &Value) -> String {
+    match layer["name"].as_str() {
+        Some(name) if !name.is_empty() => name.to_owned(),
+        _ => format!("painted layer {}", number + 1),
+    }
+}
+
 /// The graph for a model to read. Presets and materials are only named:
 /// written out they would fill its memory.
 pub fn shown(graph: &Project) -> Value {
@@ -365,8 +380,8 @@ pub fn shown(graph: &Project) -> Value {
             *preset = preset["name"].clone();
         }
         if let Some(layers) = value.get_mut("layers").and_then(Value::as_array_mut) {
-            for layer in layers {
-                *layer = layer["name"].clone();
+            for (i, layer) in layers.iter_mut().enumerate() {
+                *layer = layer_word(i, layer).into();
             }
         }
         if let Some(fields) = value.as_object_mut() {
@@ -406,6 +421,33 @@ mod tests {
         let shown = shown(&graph).to_string();
         assert!(shown.contains("\"layers\":[\"Rust\"]"), "{shown}");
         assert!(shown.len() < 6000, "{}", shown.len());
+    }
+
+    #[test]
+    fn painted_layers_outlive_a_change_by_words() {
+        let mut graph = made(json!([
+            { "do": "add", "op": "model", "values": { "path": "/a_low.fbx" }, "as": "low" },
+            { "do": "add", "op": "unwrap", "after": ["low"], "as": "uv" },
+            { "do": "add", "op": "material", "values": { "layers": ["rust"] }, "after": ["uv"] },
+        ]))
+        .unwrap();
+        let mut layers = graph.materials().to_vec();
+        let mut painted = peltit_project::Worn::painted(String::new(), None);
+        painted.look.strength = 0.5;
+        layers.push(painted.clone());
+        graph.set_materials(layers);
+        let text = shown(&graph).to_string();
+        assert!(text.contains("[\"Rust\",\"painted layer 2\"]"), "{text}");
+        let node = graph
+            .nodes()
+            .iter()
+            .find(|n| matches!(n.op, Op::Material { .. }));
+        let change = json!([{ "do": "set", "node": node.unwrap().id,
+            "values": { "layers": ["painted layer 2", "gold"] } }]);
+        let changes: Vec<Change> = serde_json::from_value(change).unwrap();
+        let graph = apply(&graph, &changes, &Shelves::default()).unwrap();
+        assert_eq!(graph.materials().len(), 2);
+        assert!(graph.materials()[0] == painted);
     }
 
     #[test]

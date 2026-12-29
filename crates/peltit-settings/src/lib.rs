@@ -91,6 +91,11 @@ impl Paths {
         self.config.join("layout.ron")
     }
 
+    /// The own sets of brushes.
+    pub fn brushes_file(&self) -> PathBuf {
+        self.config.join("brushes.json")
+    }
+
     pub fn journal_file(&self) -> PathBuf {
         self.data.join("logs").join("journal.log")
     }

@@ -198,6 +198,17 @@ pub fn dressed(render: Option<RenderState>, step: usize) -> Asset {
     asset
 }
 
+/// The ball with a material, and the brush in the hand from the second step.
+pub fn painted(render: Option<RenderState>, step: usize) -> Asset {
+    let mut asset = start(render, ball(ROWS, true));
+    let graph = peltit_material::builtin(peltit_material::Builtin::Rust);
+    asset.put_on(String::new(), graph, peltit_project::Area::All);
+    if step >= 1 {
+        asset.start_painting();
+    }
+    asset
+}
+
 /// A folder for the models of the tour that runs a pipeline; gone with it.
 pub struct Files(PathBuf);
 

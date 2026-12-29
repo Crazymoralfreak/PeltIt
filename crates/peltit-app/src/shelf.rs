@@ -73,6 +73,8 @@ pub enum ShelfNews {
     /// What the tool of Adobe told of a file.
     Described(u64, Result<String, Error>),
     Rendered(u64, Result<Found, Error>),
+    /// The ball of a layer.
+    Thumb(u64, Image),
 }
 
 /// Which materials are shown.
@@ -98,6 +100,9 @@ pub struct Shelf {
     pub news: (Sender<ShelfNews>, Receiver<ShelfNews>),
     /// Nothing is read before the panel is seen.
     listed: bool,
+    /// The balls of the layers on the model, by a number.
+    thumbs: Vec<(u64, Graph, Option<TextureHandle>)>,
+    next_thumb: u64,
 }
 
 impl Default for Shelf {
@@ -118,6 +123,8 @@ impl Default for Shelf {
             busy: 0,
             news: channel(),
             listed: false,
+            thumbs: Vec::new(),
+            next_thumb: 0,
         }
     }
 }
@@ -227,6 +234,62 @@ impl Shelf {
         // Those of the program come last, in their own order.
         self.items
             .sort_by_cached_key(|i| (i.entry.is_none(), name(i)));
+    }
+
+    /// The ball of any material, once it is made.
+    pub fn ball_of(&mut self, ctx: &egui::Context, graph: &Graph) -> Option<TextureHandle> {
+        let own = self.items.iter().find(|i| *i.graph == *graph);
+        if let Some(ball) = own.and_then(|i| i.ball.clone()) {
+            return Some(ball);
+        }
+        if let Some(thumb) = self.thumbs.iter().find(|t| t.1 == *graph) {
+            return thumb.2.clone();
+        }
+        // While a slider moves there would be one for every place of it.
+        if ctx.input(|i| i.pointer.any_down()) {
+            return None;
+        }
+        self.next_thumb += 1;
+        let number = self.next_thumb;
+        if self.thumbs.len() >= 64 {
+            self.thumbs.remove(0);
+        }
+        self.thumbs.push((number, graph.clone(), None));
+        let (send, wake, graph) = (self.news.0.clone(), ctx.clone(), graph.clone());
+        std::thread::spawn(move || {
+            if let Ok(image) = picture(&mut Engine::default(), &graph, BALL_PIXELS, &|| true) {
+                let _ = send.send(ShelfNews::Thumb(number, image));
+                wake.request_repaint();
+            }
+        });
+        None
+    }
+
+    /// The materials as a list to choose from.
+    pub fn choose(&mut self, ui: &mut Ui, tr: &Localizer) -> Option<(String, Graph)> {
+        if !self.listed {
+            self.list(&ui.ctx().clone());
+        }
+        let mut out = None;
+        egui::ScrollArea::vertical()
+            .max_height(360.0)
+            .show(ui, |ui| {
+                ui.set_width(250.0);
+                ui.spacing_mut().item_spacing.y = 2.0;
+                for item in &self.items {
+                    let name = item.name(tr);
+                    let row = controls::menu_item(ui, &name, false);
+                    if let Some(ball) = &item.ball {
+                        let at = row.rect.left_center() + vec2(19.0, 0.0);
+                        let place = Rect::from_center_size(at, Vec2::splat(26.0));
+                        paint_ball(ui.painter(), ball, place);
+                    }
+                    if row.clicked() {
+                        out = Some((name, (*item.graph).clone()));
+                    }
+                }
+            });
+        out
     }
 
     pub fn picked_item(&self) -> Option<&Item> {
@@ -546,7 +609,12 @@ impl Shelf {
                     if response.clicked() {
                         self.picked = Some(item.id.clone());
                     }
-                    if response.double_clicked() || enter {
+                    if asset.paint.on {
+                        // The brush has it at once.
+                        if response.clicked() || enter {
+                            asset.brush_material(name, (*item.graph).clone());
+                        }
+                    } else if response.double_clicked() || enter {
                         asset.put_on(name, (*item.graph).clone(), Area::All);
                     }
                 }
@@ -653,7 +721,7 @@ fn card(ui: &mut Ui, item: &Item, name: &str, on: bool, size: Vec2) -> egui::Res
     response
 }
 
-fn paint_ball(painter: &egui::Painter, texture: &TextureHandle, at: Rect) {
+pub fn paint_ball(painter: &egui::Painter, texture: &TextureHandle, at: Rect) {
     let whole = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
     painter.image(texture.id(), at, whole, peltit_ui_kit::UNTINTED);
 }
@@ -772,6 +840,16 @@ impl PeltItApp {
                     let options = egui::TextureOptions::LINEAR;
                     if let Some(item) = self.shelf.items.iter_mut().find(|i| i.id == id) {
                         item.ball = Some(ctx.load_texture("ball", image, options));
+                    }
+                }
+                ShelfNews::Thumb(number, image) => {
+                    let (w, h, pixels) = image.preview(BALL_PIXELS);
+                    let size = [w as usize, h as usize];
+                    let image = egui::ColorImage::from_rgba_unmultiplied(size, &pixels);
+                    let options = egui::TextureOptions::LINEAR;
+                    let mut thumbs = self.shelf.thumbs.iter_mut();
+                    if let Some(thumb) = thumbs.find(|t| t.0 == number) {
+                        thumb.2 = Some(ctx.load_texture("ball", image, options));
                     }
                 }
                 ShelfNews::Added(result) => {

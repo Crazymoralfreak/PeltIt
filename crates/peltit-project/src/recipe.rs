@@ -44,7 +44,15 @@ impl Recipe {
                     how.transfers.retain(|t| t.from == peltit_bake::From::High);
                 }
                 Op::Material { layers, .. } => {
-                    layers.retain(|l| !matches!(l.on, Area::Island { .. }));
+                    layers.retain(|l| {
+                        // Without its strokes such a layer shows nothing.
+                        let mask = l.look.mask;
+                        let bare = mask.is_some_and(|m| !m.full && m.smart.is_none() && !m.invert);
+                        !matches!(l.on, Area::Island { .. }) && !l.look.ink && !bare
+                    });
+                    for layer in layers {
+                        layer.look.marks = Default::default();
+                    }
                 }
                 Op::Export { how } => how.name = None,
                 _ => {}

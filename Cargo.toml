@@ -31,6 +31,8 @@ debug = false
 opt-level = 2
 [profile.dev.package.peltit-graph]
 opt-level = 2
+[profile.dev.package.peltit-paint]
+opt-level = 2
 [profile.dev.package.peltit-texture]
 opt-level = 2
 [profile.dev.package.obvhs]
@@ -43,116 +45,8 @@ opt-level = 2
 [profile.release]
 # One broken file must not take the program down: jobs catch panics.
 panic = "unwind"
-# 1 MB smaller than "thin", but minutes slower to build. To measure something
-# here, set CARGO_PROFILE_RELEASE_LTO=thin.
+# For speed; to measure something here sooner, set
+# CARGO_PROFILE_RELEASE_LTO=thin.
 lto = "fat"
 codegen-units = 1
 strip = "debuginfo"
-
-# The budget is 25 MB. Code around the window is made small; what draws,
-# reads and computes is made fast.
-# wgpu is small too: 1.1 MB less, and frames took as long as before.
-[profile.release.package."*"]
-opt-level = "s"
-[profile.release.package.ecolor]
-opt-level = 3
-[profile.release.package.egui]
-opt-level = 3
-[profile.release.package.emath]
-opt-level = 3
-[profile.release.package.epaint]
-opt-level = 3
-[profile.release.package.egui-wgpu]
-opt-level = 3
-[profile.release.package.egui_dock]
-opt-level = 3
-[profile.release.package.glam]
-opt-level = 3
-[profile.release.package.rayon]
-opt-level = 3
-[profile.release.package.rayon-core]
-opt-level = 3
-[profile.release.package.bytemuck]
-opt-level = 3
-[profile.release.package.ufbx]
-opt-level = 3
-[profile.release.package.miniz_oxide]
-opt-level = 3
-[profile.release.package.flate2]
-opt-level = 3
-[profile.release.package.zlib-rs]
-opt-level = 3
-[profile.release.package.crc32fast]
-opt-level = 3
-[profile.release.package.memchr]
-opt-level = 3
-[profile.release.package.png]
-opt-level = 3
-[profile.release.package.fdeflate]
-opt-level = 3
-[profile.release.package.simd-adler32]
-opt-level = 3
-[profile.release.package.base64]
-opt-level = 3
-[profile.release.package.skrifa]
-opt-level = 3
-[profile.release.package.read-fonts]
-opt-level = 3
-[profile.release.package.vello_cpu]
-opt-level = 3
-[profile.release.package.vello_common]
-opt-level = 3
-[profile.release.package.fearless_simd]
-opt-level = 3
-[profile.release.package.peniko]
-opt-level = 3
-[profile.release.package.kurbo]
-opt-level = 3
-[profile.release.package.hashbrown]
-opt-level = 3
-[profile.release.package.crossbeam-epoch]
-opt-level = 3
-[profile.release.package.crossbeam-deque]
-opt-level = 3
-[profile.release.package.smallvec]
-opt-level = 3
-[profile.release.package.obvhs]
-opt-level = 3
-[profile.release.package.meshopt]
-opt-level = 3
-[profile.release.package.mikktspace]
-opt-level = 3
-[profile.release.package.image]
-opt-level = 3
-[profile.release.package.peltit-app]
-opt-level = "s"
-[profile.release.package.peltit-ui-kit]
-opt-level = "s"
-[profile.release.package.peltit-help]
-opt-level = "s"
-[profile.release.package.peltit-material]
-opt-level = "s"
-[profile.release.package.peltit-project]
-opt-level = "s"
-[profile.release.package.peltit-i18n]
-opt-level = "s"
-[profile.release.package.peltit-settings]
-opt-level = "s"
-[profile.release.package.peltit-system]
-opt-level = "s"
-[profile.release.package.peltit-secrets]
-opt-level = "s"
-[profile.release.package.peltit-redact]
-opt-level = "s"
-[profile.release.package.peltit-update]
-opt-level = "s"
-[profile.release.package.peltit-cli]
-opt-level = "s"
-[profile.release.package.peltit-engines]
-opt-level = "s"
-[profile.release.package.peltit-mcp]
-opt-level = "s"
-[profile.release.package.peltit-tools]
-opt-level = "s"
-[profile.release.package.peltit-work]
-opt-level = "s"

@@ -19,6 +19,7 @@ const JOURNAL_LIMIT: u64 = 1024 * 1024;
 enum Job {
     Settings(Box<Settings>),
     Layout(String),
+    Brushes(String),
     Journal(String),
     /// Names and contents of the files of a problem report.
     Report(PathBuf, Vec<(String, String)>),
@@ -60,12 +61,14 @@ impl Saver {
                     jobs.extend(incoming.try_iter());
                     let mut settings = None;
                     let mut layout = None;
+                    let mut brushes: Option<String> = None;
                     let mut lines = String::new();
                     let mut news = Vec::new();
                     for job in jobs {
                         match job {
                             Job::Settings(s) => settings = Some(s),
                             Job::Layout(l) => layout = Some(l),
+                            Job::Brushes(b) => brushes = Some(b),
                             Job::Journal(l) => lines.push_str(&l),
                             Job::Project(path, project) => {
                                 news.push(match peltit_project::save(&path, &project, None) {
@@ -111,6 +114,9 @@ impl Saver {
                     if let Some(l) = layout {
                         note(replace(&paths.layout_file(), l.as_bytes()));
                     }
+                    if let Some(b) = brushes {
+                        note(replace(&paths.brushes_file(), b.as_bytes()));
+                    }
                     if !lines.is_empty() {
                         // A journal that cannot be written is not worth a
                         // message: that would be a line for the journal.
@@ -145,6 +151,10 @@ impl Saver {
 
     pub fn layout(&self, text: String) {
         self.send(Job::Layout(text));
+    }
+
+    pub fn brushes(&self, text: String) {
+        self.send(Job::Brushes(text));
     }
 
     pub fn journal(&self, line: String) {
@@ -184,7 +194,7 @@ impl Drop for Saver {
 }
 
 /// Writes the whole of `file` or leaves it as it was.
-fn replace(file: &Path, data: &[u8]) -> io::Result<()> {
+pub(crate) fn replace(file: &Path, data: &[u8]) -> io::Result<()> {
     if let Some(dir) = file.parent() {
         fs::create_dir_all(dir)?;
     }

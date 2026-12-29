@@ -343,6 +343,174 @@ pub fn toggle(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+/// A few choices in one frame, of which one is on; gives the one clicked.
+pub fn segments(ui: &mut Ui, labels: &[String], on: usize) -> Option<usize> {
+    let p = palette(ui);
+    let size = vec2(ui.available_width(), 34.0);
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let edge = Stroke::new(1.0, p.border);
+    let round = CornerRadius::same(RADIUS);
+    ui.painter()
+        .rect(rect, round, p.surface_sunken, edge, StrokeKind::Inside);
+    let inner = rect.shrink(3.0);
+    let wide = inner.width() / labels.len().max(1) as f32;
+    let mut out = None;
+    for (i, label) in labels.iter().enumerate() {
+        let at = inner.min + vec2(wide * i as f32, 0.0);
+        let place = Rect::from_min_size(at, vec2(wide, inner.height()));
+        let id = ui.scope_id().with(("segment", i, label));
+        let response = ui.interact(place, id, Sense::click());
+        let enabled = ui.is_enabled();
+        response.widget_info(|| WidgetInfo::selected(Role::RadioButton, enabled, i == on, label));
+        let t = hover(ui, &response);
+        let (fill, ink, font) = if i == on {
+            (p.soft(p.accent), p.ink_on_soft(p.accent), strong(ui, 13.0))
+        } else {
+            let fill = Color32::TRANSPARENT.lerp_to_gamma(p.control(), t);
+            (fill, p.text, FontId::proportional(13.0))
+        };
+        ui.painter()
+            .rect_filled(place, CornerRadius::same(RADIUS - 2), fill);
+        let text = short(ui, label, font, ink, wide - 8.0);
+        let cut = text.elided;
+        ui.painter()
+            .galley(place.center() - text.size() / 2.0, text, ink);
+        focus_ring(ui, &p, place, RADIUS - 2, &response);
+        if response.clicked() && i != on {
+            out = Some(i);
+        }
+        let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+        if cut {
+            response.on_hover_text(label);
+        }
+    }
+    out
+}
+
+/// How the number of a [`level`] is written.
+#[derive(Clone, Copy)]
+pub struct Unit<'a> {
+    /// Shown is the value times this.
+    pub times: f64,
+    pub end: &'a str,
+    pub decimals: usize,
+    /// Small values get as much of the slider as large ones.
+    pub log: bool,
+}
+
+impl Unit<'_> {
+    pub const SHARE: Unit<'static> = Unit {
+        times: 100.0,
+        end: "%",
+        decimals: 0,
+        log: false,
+    };
+}
+
+/// A name, its number, and a slider as wide as the panel under both.
+pub fn level(
+    ui: &mut Ui,
+    name: &str,
+    value: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+    unit: Unit<'_>,
+) -> bool {
+    let p = palette(ui);
+    let (low, high) = (f64::from(*range.start()), f64::from(*range.end()));
+    let mut shown = f64::from(*value) * unit.times;
+    let ends = low * unit.times..=high * unit.times;
+    let mut changed = false;
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = 2.0;
+        ui.horizontal(|ui| {
+            let room = (ui.available_width() - 78.0).max(40.0);
+            let text = short(ui, name, FontId::proportional(13.0), p.text_muted, room);
+            let (rect, label) = ui.allocate_exact_size(vec2(room, 20.0), Sense::hover());
+            label.widget_info(|| WidgetInfo::labeled(Role::Label, true, name));
+            let y = rect.center().y - text.size().y / 2.0;
+            ui.painter()
+                .galley(egui::pos2(rect.left(), y), text, p.text_muted);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let speed = if unit.log {
+                    shown.abs().max(1e-6) * 0.01
+                } else {
+                    (high - low) * unit.times / 300.0
+                };
+                let number = egui::DragValue::new(&mut shown)
+                    .range(ends.clone())
+                    .speed(speed)
+                    .max_decimals(unit.decimals)
+                    .suffix(unit.end);
+                changed |= ui.add(number).labelled_by(label.id).changed();
+            });
+        });
+        ui.spacing_mut().slider_width = ui.available_width() - 2.0;
+        let slider = egui::Slider::new(&mut shown, ends)
+            .show_value(false)
+            .logarithmic(unit.log && low > 0.0);
+        let slider = ui.add(slider);
+        ui.ctx()
+            .accesskit_node_builder(slider.id, |n| n.set_label(name.to_owned()));
+        changed |= slider.changed();
+    });
+    if changed {
+        *value = ((shown / unit.times) as f32).clamp(*range.start(), *range.end());
+    }
+    changed
+}
+
+/// A short word that is on or off, with a tick when it is on.
+pub fn chip(ui: &mut Ui, label: &str, on: bool) -> Response {
+    let p = palette(ui);
+    let ink = if on {
+        p.ink_on_soft(p.accent)
+    } else {
+        p.text_muted
+    };
+    let font = if on {
+        strong(ui, 12.5)
+    } else {
+        FontId::proportional(12.5)
+    };
+    let text = short(ui, label, font, ink, 200.0);
+    let tick = if on { 17.0 } else { 0.0 };
+    let size = vec2(text.size().x + tick + 20.0, 28.0);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let enabled = ui.is_enabled();
+    response.widget_info(|| WidgetInfo::selected(Role::CheckBox, enabled, on, label));
+    if ui.is_rect_visible(rect) {
+        let t = hover(ui, &response);
+        let fill = if on {
+            p.soft(p.accent)
+        } else {
+            Color32::TRANSPARENT.lerp_to_gamma(p.control(), t)
+        };
+        let line = if on { p.accent } else { p.border };
+        ui.painter().rect(
+            rect,
+            CornerRadius::same(14),
+            fill,
+            Stroke::new(1.0, line),
+            StrokeKind::Inside,
+        );
+        if on {
+            let at = egui::pos2(rect.left() + 16.0, rect.center().y);
+            Icon::CHECK.paint(
+                ui.painter(),
+                Rect::from_center_size(at, Vec2::splat(14.0)),
+                ink,
+            );
+        }
+        let at = egui::pos2(
+            rect.left() + 10.0 + tick,
+            rect.center().y - text.size().y / 2.0,
+        );
+        ui.painter().galley(at, text, ink);
+        focus_ring(ui, &p, rect, 14, &response);
+    }
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 /// A section of a card that opens and closes; closed at first.
 pub fn fold(ui: &mut Ui, title: &str, body: impl FnOnce(&mut Ui)) {
     use egui::collapsing_header::CollapsingState;

@@ -51,6 +51,10 @@ impl PeltItApp {
             if ui.add(button).clicked() {
                 tour = Some(Course::Material);
             }
+            let button = Button::new(self.tr.tr("tour-start-paint")).icon(Icon::PLAY);
+            if ui.add(button).clicked() {
+                tour = Some(Course::Paint);
+            }
             let button = Button::new(self.tr.tr("tour-start-export")).icon(Icon::PLAY);
             if ui.add(button).clicked() {
                 tour = Some(Course::Export);

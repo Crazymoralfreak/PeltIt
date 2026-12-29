@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use peltit_bake::{Key, Map};
 use peltit_graph::{Baked, Channel, Engine, Graph, Maps};
-use peltit_material::{Layer, Trouble, island, wear};
+use peltit_material::{Layer, Stage, Studio, Tools, Trouble, island, wear};
 use peltit_mesh::Scene;
 use peltit_project::{Area, Textures, Worn};
 use peltit_texture::{Image, normals};
@@ -46,6 +46,9 @@ pub struct Workshop {
     engines: Vec<Engine>,
     /// Of which bake the engines have the maps.
     baked: Option<(u64, usize)>,
+    /// The model and the strokes on it, and which model that is.
+    pub studio: Studio,
+    low: Option<u64>,
 }
 
 pub type Covered = Vec<Vec<bool>>;
@@ -80,6 +83,7 @@ pub fn bare(layers: &[Worn]) -> Vec<Worn> {
     let mut layers = layers.to_vec();
     for layer in &mut layers {
         layer.name.clear();
+        layer.group.clear();
         layer.graph = flat(&layer.graph);
     }
     layers
@@ -128,13 +132,15 @@ pub fn prepared(done: &Set, level: usize, tile: u32) -> Prepared {
     kinds.into_iter().filter_map(one).collect()
 }
 
-/// Counts the maps of every tile and gives them to `take`.
+/// Counts the maps of every tile and gives them to `take`. `stage` is made
+/// ready to paint the layer it names, unless that is hidden.
 pub fn count(
     order: &Order,
     scene: &Scene,
     bake: Option<&Set>,
     shop: &mut Workshop,
     go_on: &dyn Fn() -> bool,
+    mut stage: Option<(usize, &mut Stage)>,
     take: &mut dyn FnMut(u32, Maps) -> Result<(), Fault>,
 ) -> Result<(), Fault> {
     let worn: Vec<(usize, &Worn, Option<Covered>)> = order
@@ -167,8 +173,20 @@ pub fn count(
             offset: w.offset,
             adjust: &w.adjust,
             on: on.as_deref(),
+            look: &w.look,
         })
         .collect();
+    if shop.low != Some(order.low) {
+        shop.studio = Studio::default();
+        shop.low = Some(order.low);
+    }
+    let sides = |l: &Layer<'_>| l.look.lay.needs_places();
+    if shop.studio.along.is_none() && layers.iter().any(sides) {
+        let along = scene.parts.iter().map(peltit_bake::tangents).collect();
+        shop.studio.along = Some(Arc::new(along));
+    }
+    let wanted = stage.as_ref().map(|s| s.0);
+    let painted = wanted.and_then(|n| worn.iter().position(|w| w.0 == n));
     let tiles = tiles(scene);
     let last = tiles.last().copied().unwrap_or(0) as usize;
     if shop.baked != order.bake || shop.engines.len() <= last {
@@ -197,14 +215,14 @@ pub fn count(
         let Some(engine) = shop.engines.get_mut(tile as usize) else {
             continue;
         };
-        let maps = wear(
+        let tools = Tools {
             engine,
-            &layers,
-            scene,
-            (tile, order.size, padding),
-            &has,
+            studio: &mut shop.studio,
+            has: &has,
             go_on,
-        );
+            stage: painted.zip(stage.as_mut().map(|s| &mut *s.1)),
+        };
+        let maps = wear(tools, &layers, scene, (tile, order.size, padding));
         let maps = maps.map_err(|mut t| {
             // Hidden ones were left out.
             t.layer = worn.get(t.layer).map_or(0, |w| w.0);
@@ -253,7 +271,11 @@ pub fn channel_end(channel: Channel) -> &'static str {
 /// Which files there are for one tile. What a packed image holds does not
 /// come a second time.
 pub fn parts(layers: &[Worn], how: &Textures) -> Vec<(String, Part)> {
-    let used = |c| layers.iter().any(|l| l.graph.output(c).is_some());
+    let relief = |l: &Worn| l.look.ink && l.look.marks.0.iter().any(|m| m.ink.height.is_some());
+    let used = |c| {
+        let one = |l: &Worn| l.graph.output(c).is_some() || c == Channel::Height && relief(l);
+        layers.iter().any(one)
+    };
     let packed = |c| {
         let fills = how.packed.iter().flat_map(|s| &s.channels);
         let mut held = fills.filter_map(|f| match f {

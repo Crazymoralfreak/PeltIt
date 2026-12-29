@@ -27,6 +27,9 @@ wgpu = "30.0.2"
 mikktspace-sys = "0.1.1"
 peltit-ai = { path = "../crates/peltit-ai" }
 peltit-texture = { path = "../crates/peltit-texture" }
+peltit-graph = { path = "../crates/peltit-graph" }
+peltit-material = { path = "../crates/peltit-material" }
+peltit-paint = { path = "../crates/peltit-paint" }
 peltit-worker = { path = "../crates/peltit-worker" }
 peltit-xatlas = { path = "../crates/peltit-xatlas" }
 peltit-mesh = { path = "../crates/peltit-mesh" }

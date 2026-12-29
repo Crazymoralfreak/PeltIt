@@ -8,9 +8,11 @@ mod ball;
 mod builtin;
 mod import;
 mod library;
+mod look;
 mod mtlx;
 mod names;
 mod scheme;
+mod sheet;
 pub mod substance;
 mod wear;
 
@@ -23,9 +25,12 @@ pub use ball::{ball, picture};
 pub use builtin::{Builtin, material as builtin};
 pub use import::{Found, Set, SetFile, import, look, sets};
 pub use library::{Entry, Library};
+pub use look::{Look, Mask, Smart};
 pub use names::{Role, guess};
+pub use peltit_paint::island;
 pub use scheme::{Fill, Scheme};
-pub use wear::{Adjust, Layer, Trouble, island, wear};
+pub use sheet::{Patch, Shown, Square, Stage, Studio, Tools, wear};
+pub use wear::{Adjust, Layer, Trouble};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

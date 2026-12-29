@@ -4251,6 +4251,7 @@ dependencies = [
  "peltit-material",
  "peltit-mcp",
  "peltit-mesh",
+ "peltit-paint",
  "peltit-project",
  "peltit-redact",
  "peltit-render",
@@ -4361,6 +4362,7 @@ dependencies = [
  "glam 0.34.4",
  "peltit-graph",
  "peltit-mesh",
+ "peltit-paint",
  "peltit-texture",
  "rayon",
  "roxmltree",
@@ -4404,6 +4406,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "peltit-paint"
+version = "0.0.1"
+dependencies = [
+ "base64 0.23.1",
+ "bytemuck",
+ "glam 0.34.4",
+ "obvhs",
+ "peltit-mesh",
+ "peltit-texture",
+ "rayon",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "peltit-probes"
 version = "0.0.1"
 dependencies = [
@@ -4417,7 +4434,10 @@ dependencies = [
  "mikktspace-sys",
  "obvhs",
  "peltit-ai",
+ "peltit-graph",
+ "peltit-material",
  "peltit-mesh",
+ "peltit-paint",
  "peltit-render",
  "peltit-texture",
  "peltit-ui-kit",
@@ -4434,11 +4454,13 @@ dependencies = [
 name = "peltit-project"
 version = "0.0.1"
 dependencies = [
+ "glam 0.34.4",
  "peltit-bake",
  "peltit-engines",
  "peltit-graph",
  "peltit-material",
  "peltit-mesh",
+ "peltit-paint",
  "peltit-uv",
  "serde",
  "serde_json",
@@ -4574,6 +4596,7 @@ dependencies = [
 name = "peltit-work"
 version = "0.0.1"
 dependencies = [
+ "glam 0.34.4",
  "notify",
  "peltit-ai",
  "peltit-bake",
@@ -4581,6 +4604,7 @@ dependencies = [
  "peltit-graph",
  "peltit-material",
  "peltit-mesh",
+ "peltit-paint",
  "peltit-project",
  "peltit-texture",
  "peltit-uv",

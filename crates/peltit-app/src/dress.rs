@@ -4,14 +4,17 @@
 //! change, small ones while a slider moves, and shown on the model.
 
 use std::collections::BTreeMap;
+use std::ops::Bound;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use eframe::egui;
 use peltit_graph::{Baked, Channel, Failure, Graph, Maps};
+use peltit_material::{Patch, Stage};
+use peltit_paint::{Body, Marks};
 use peltit_project::{Area, Worn};
-use peltit_render::{Coat, LAYERS, Shading, Skin};
+use peltit_render::{Block, Coat, LAYERS, Shading, Skin};
 pub(crate) use peltit_work::dress::{
     Fault, Order, Prepared, Workshop, bare, count, flat, has_place, parts, prepared, texture_files,
     tiles, write_part,
@@ -21,31 +24,58 @@ use crate::PeltItApp;
 use crate::asset::{Asset, Model, News, file_name};
 use crate::bake::{Finished, Overwrite, What, own_file};
 use crate::journal::Level as Weight;
+use crate::painter::Painter;
 use crate::unpack::{Unpack, unpacked};
 
 /// The side of the maps on the screen, and of those while a slider moves.
 const SHOWN: u32 = 2048;
 const QUICK: u32 = 512;
+/// The side of the maps under the brush, if they are written as large.
+const FINE: u32 = 4096;
+/// How long a frame may take what the brush has drawn.
+const ENOUGH: std::time::Duration = std::time::Duration::from_millis(3);
+/// The most blocks of a frame: they have to reach the video card too.
+const BLOCKS: usize = 128;
 
 pub struct Dressed {
     skin: Arc<Skin>,
     /// The Low-Poly with tangents, for one without baked maps.
     model: Option<Model>,
     low: u64,
+    /// The layer for the brush, until its thread takes it.
+    stage: Option<Stage>,
+    /// The brush was given its layer.
+    painted: bool,
+}
+
+/// What is to be counted, and which layer the brush needs.
+#[derive(Clone, PartialEq)]
+struct Task {
+    order: Order,
+    paint: Option<usize>,
 }
 
 struct Job {
     number: u64,
-    order: Order,
+    task: Task,
     cancelled: Arc<AtomicBool>,
 }
 
 #[derive(Default)]
 pub struct Dress {
     workshop: Arc<Mutex<Workshop>>,
-    done: Option<(Order, Dressed)>,
-    failed: Option<(Order, Fault)>,
+    done: Option<(Task, Dressed)>,
+    failed: Option<(Task, Fault)>,
     job: Option<Job>,
+    pub painter: Option<Painter>,
+    /// The model under the brush, by the number of the Low-Poly.
+    body: Option<(u64, Arc<Body>)>,
+    /// What the brush has changed since the card has seen the maps: the
+    /// tile, and the corners of a rectangle.
+    pub fresh: Vec<(u32, [u32; 4])>,
+    /// What the brush has drawn and the maps do not have yet.
+    late: BTreeMap<Patch, [Block; LAYERS]>,
+    last: Patch,
     next_job: u64,
     /// The materials while a slider moves; no step of the project yet.
     pub draft: Option<Vec<Worn>>,
@@ -90,8 +120,55 @@ fn layers_of(maps: &Maps, size: u32) -> [Vec<u8>; LAYERS] {
     ]
 }
 
+/// The rectangles that hold all `blocks` of a tile, given by their corners.
+fn joined(mut blocks: Vec<(u32, [u32; 4])>) -> Vec<(u32, [u32; 4])> {
+    // First along the rows, then rows of the same width.
+    let mut out: Vec<(u32, [u32; 4])> = Vec::new();
+    blocks.sort_by_key(|(t, b)| (*t, b[1], b[0]));
+    for (tile, b) in blocks {
+        match out.last_mut() {
+            Some((t, l)) if *t == tile && (l[1], l[3], l[2]) == (b[1], b[3], b[0]) => l[2] = b[2],
+            _ => out.push((tile, b)),
+        }
+    }
+    out.sort_by_key(|(t, b)| (*t, b[0], b[2], b[1]));
+    let rows = std::mem::take(&mut out);
+    for (tile, b) in rows {
+        match out.last_mut() {
+            Some((t, l)) if *t == tile && (l[0], l[2], l[3]) == (b[0], b[2], b[1]) => l[3] = b[3],
+            _ => out.push((tile, b)),
+        }
+    }
+    out
+}
+
+/// Whether two orders differ only in the strokes of `layer`.
+fn only_strokes(a: &Order, b: &Order, layer: usize) -> bool {
+    let rest = |o: &Order| (o.low, o.bake, o.size, o.layers.len());
+    rest(a) == rest(b)
+        && a.layers
+            .iter()
+            .zip(&b.layers)
+            .enumerate()
+            .all(|(i, (a, b))| {
+                i == layer && without_strokes(a) == without_strokes(b) || i != layer && a == b
+            })
+}
+
+/// The layers without what the brush has left on them.
+pub fn unpainted(layers: &[Worn]) -> Vec<Worn> {
+    layers.iter().map(without_strokes).collect()
+}
+
+fn without_strokes(layer: &Worn) -> Worn {
+    let mut out = layer.clone();
+    out.look.marks = Marks::default();
+    out
+}
+
 fn make(
     order: &Order,
+    paint: Option<usize>,
     low: &Model,
     bake: Option<&Finished>,
     old: Option<Model>,
@@ -101,12 +178,14 @@ fn make(
     let last = tiles(&low.scene).last().copied().unwrap_or(0) as usize;
     let side = order.size as usize;
     let mut images: Vec<Vec<u8>> = Vec::new();
+    let mut stage = Stage::default();
     count(
         order,
         &low.scene,
         bake.map(|b| &*b.set),
         shop,
         go_on,
+        paint.map(|layer| (layer, &mut stage)),
         &mut |tile, maps| {
             // Between two tiles there may be some that are not used.
             images.resize(tile as usize * LAYERS, vec![0; side * side * 4]);
@@ -124,6 +203,8 @@ fn make(
         skin: Arc::new(skin),
         model,
         low: low.number,
+        stage: Some(stage).filter(|s| !s.is_empty()),
+        painted: false,
     })
 }
 
@@ -136,6 +217,57 @@ impl Dress {
     pub fn model(&self, low: &Model) -> Option<&Model> {
         let done = self.done.as_ref().filter(|d| d.1.low == low.number);
         done.and_then(|d| d.1.model.as_ref())
+    }
+
+    pub fn body(&self, low: &Model) -> Option<&Arc<Body>> {
+        let body = self.body.as_ref().filter(|b| b.0 == low.number);
+        body.map(|b| &b.1)
+    }
+
+    /// Takes what the brush has drawn since the last frame.
+    fn take_strokes(&mut self) {
+        let (Some(painter), Some((_, done))) = (&self.painter, &mut self.done) else {
+            return;
+        };
+        // A newer picture of a block takes the place of the older one.
+        self.late.extend(painter.news());
+        if self.late.is_empty() {
+            return;
+        }
+        // No one else holds it, so nothing is copied.
+        let skin = Arc::make_mut(&mut done.skin);
+        // What a huge brush leaves is shown over several frames, so that the
+        // window stays smooth.
+        let start = std::time::Instant::now();
+        for _ in 0..BLOCKS {
+            if start.elapsed() > ENOUGH {
+                break;
+            }
+            // In turn, so that no place waits while others change again.
+            let after = (Bound::Excluded(self.last), Bound::Unbounded);
+            let next = self.late.range(after).next().map(|(patch, _)| *patch);
+            let next = next.and_then(|patch| self.late.remove_entry(&patch));
+            let Some((patch, blocks)) = next.or_else(|| self.late.pop_first()) else {
+                break;
+            };
+            self.last = patch;
+            for (i, block) in blocks.iter().enumerate() {
+                let image = patch.tile as usize * LAYERS + i;
+                skin.patch(image, [patch.x, patch.y], block);
+            }
+            let [wide, high] = blocks[0].size();
+            let to = [patch.x, patch.y, patch.x + wide, patch.y + high];
+            self.fresh.push((patch.tile, to));
+        }
+        self.fresh = joined(std::mem::take(&mut self.fresh));
+        self.fresh.dedup();
+    }
+
+    /// How many frames the maps are behind the hand, about.
+    #[cfg(test)]
+    pub fn behind(&self) -> u64 {
+        let waiting = self.painter.as_ref().map_or(0, Painter::waiting);
+        waiting + self.late.len().div_ceil(BLOCKS) as u64
     }
 
     pub fn working(&self) -> bool {
@@ -174,18 +306,24 @@ impl Asset {
         }
     }
 
+    /// Without a UV nothing can lie on the model.
+    pub fn need_uv(&mut self) {
+        if self.history.now().uv().is_none() && !self.has_file_uv() {
+            self.start_uv(peltit_uv::Cut::default());
+        }
+    }
+
     /// Puts a material on the model. One for the same place gives way, and
     /// one for the whole model lies under those of its parts.
     pub fn put_on(&mut self, name: String, graph: Graph, on: Area) {
         if self.model(peltit_project::Slot::Low).is_none() {
             return;
         }
-        if self.history.now().uv().is_none() && !self.has_file_uv() {
-            self.start_uv(peltit_uv::Cut::default());
-        }
+        self.need_uv();
         let mut picked = 0;
         self.change_worn(|layers| {
-            let same = layers.iter().position(|l| l.on == on);
+            let whole = |l: &Worn| l.on == on && !l.look.ink && l.look.mask.is_none();
+            let same = layers.iter().position(whole);
             picked = match same {
                 Some(i) => {
                     (layers[i].name, layers[i].graph) = (name, graph);
@@ -244,7 +382,7 @@ impl Asset {
         });
     }
 
-    fn wanted(&self) -> Option<Order> {
+    fn wanted(&self) -> Option<Task> {
         let project = self.history.now();
         let layers = self.worn();
         let ready = project.uv().is_none() || self.unwrapped().is_some();
@@ -260,19 +398,35 @@ impl Asset {
             Some(4..=15) => SHOWN / 4,
             _ => SHOWN / 8,
         };
+        // Under the brush the maps are as fine as they will be written.
+        let how = project.textures();
+        let written = how.size.or(project.bake().map(|b| b.size));
+        let paint = self.paint.on.then_some(self.dress.picked);
+        let most = if paint.is_some() && most == SHOWN && written >= Some(FINE) {
+            FINE
+        } else {
+            most
+        };
         let layers = bare(layers);
-        // A node that is only moved about changes no map.
-        let quick = self.dress.draft.is_some() && layers != bare(project.materials());
-        Some(Order {
+        // A node that is only moved about changes no map, and strokes are
+        // drawn at once.
+        let quick = self.dress.draft.is_some()
+            && unpainted(&layers) != unpainted(&bare(project.materials()));
+        let order = Order {
             layers,
             low: low.number,
             bake,
             size: if quick { most.min(QUICK) } else { most },
-        })
+        };
+        Some(Task { order, paint })
     }
 
     /// Runs in every frame: starts to count once something has changed.
     pub fn tend_dress(&mut self, ctx: &egui::Context) {
+        self.dress.take_strokes();
+        if !self.dress.late.is_empty() {
+            ctx.request_repaint();
+        }
         // A slider that was let go makes one step of all its places.
         if self.dress.draft.is_some() && !ctx.input(|i| i.pointer.any_down()) {
             let draft = self.dress.draft.take().unwrap_or_default();
@@ -281,6 +435,7 @@ impl Asset {
         if self.worn().is_empty() {
             self.dress.cancel();
             self.dress.failed = None;
+            self.dress.painter = None;
             if self.dress.done.take().is_some() {
                 // The images may be large; a job may still hold the shop.
                 self.dress.workshop = Arc::default();
@@ -294,17 +449,33 @@ impl Asset {
         if self.view.shading != Shading::Material {
             return;
         }
-        let same = |o: &Order| {
-            self.dress.done.as_ref().is_some_and(|d| d.0 == *o)
-                || self.dress.failed.as_ref().is_some_and(|f| f.0 == *o)
-                || self.dress.job.as_ref().is_some_and(|j| j.order == *o)
+        let wanted = self.wanted();
+        let dress = &mut self.dress;
+        // Only strokes have changed: the thread of the brush has the rest.
+        if let (Some(task), Some((done, _)), Some(painter), None) =
+            (&wanted, &mut dress.done, &dress.painter, &dress.job)
+            && *done != *task
+            && done.paint == task.paint
+            && only_strokes(&done.order, &task.order, painter.layer)
+        {
+            if let Some(layer) = task.order.layers.get(painter.layer) {
+                painter.go_to(layer.look.marks.clone());
+            }
+            *done = task.clone();
+        }
+        let same = |t: &Task| {
+            let (done, painter) = (self.dress.done.as_ref(), &self.dress.painter);
+            let ready = |d: &Dressed| t.paint.is_none() || painter.is_some() || !d.painted;
+            done.is_some_and(|d| d.0 == *t && ready(&d.1))
+                || self.dress.failed.as_ref().is_some_and(|f| f.0 == *t)
+                || self.dress.job.as_ref().is_some_and(|j| j.task == *t)
         };
         // While a slider moves, each small picture is finished: else none
         // would ever be seen.
         if self.dress.draft.is_some() && self.dress.job.is_some() {
             return;
         }
-        let Some(order) = self.wanted().filter(|o| !same(o)) else {
+        let Some(task) = wanted.filter(|t| !same(t)) else {
             return;
         };
         let Some(low) = self.low().cloned() else {
@@ -316,19 +487,24 @@ impl Asset {
         let cancelled = Arc::new(AtomicBool::new(false));
         self.dress.job = Some(Job {
             number,
-            order: order.clone(),
+            task: task.clone(),
             cancelled: Arc::clone(&cancelled),
         });
         let bake = self.fitting().cloned();
         let old = self.dress.model(&low).cloned();
         let shop = Arc::clone(&self.dress.workshop);
+        let painter = self.dress.painter.take();
         let (send, wake) = (self.news.0.clone(), ctx.clone());
         std::thread::spawn(move || {
             let go_on = || !cancelled.load(Ordering::Relaxed);
             let work = || {
                 // What it keeps is whole even after a panic.
                 let mut shop = shop.lock().unwrap_or_else(PoisonError::into_inner);
-                make(&order, &low, bake.as_deref(), old, &mut shop, &go_on)
+                if let Some(painter) = painter {
+                    shop.studio.give(painter.end());
+                }
+                let (order, paint) = (&task.order, task.paint);
+                make(order, paint, &low, bake.as_deref(), old, &mut shop, &go_on)
             };
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work));
             let result = result.unwrap_or(Err(Fault::Internal));
@@ -337,16 +513,29 @@ impl Asset {
         });
     }
 
-    pub(crate) fn dress_news(&mut self, number: u64, result: Result<Dressed, Fault>) {
+    pub(crate) fn dress_news(
+        &mut self,
+        ctx: &egui::Context,
+        number: u64,
+        result: Result<Dressed, Fault>,
+    ) {
         let Some(job) = self.dress.job.take_if(|j| j.number == number) else {
             return;
         };
         match result {
-            Ok(done) => {
+            Ok(mut done) => {
                 self.dress.failed = None;
-                self.dress.done = Some((job.order, done));
+                self.dress.fresh.clear();
+                self.dress.late.clear();
+                if let (Some(stage), Some(layer)) = (done.stage.take(), job.task.paint) {
+                    self.dress.painter = Painter::new(stage, layer, ctx.clone());
+                    let body = self.dress.painter.as_ref().map(|p| Arc::clone(&p.body));
+                    self.dress.body = body.map(|b| (done.low, b));
+                    done.painted = true;
+                }
+                self.dress.done = Some((job.task, done));
             }
-            Err(fault) => self.dress.failed = Some((job.order, fault)),
+            Err(fault) => self.dress.failed = Some((job.task, fault)),
         }
     }
 }
@@ -354,9 +543,10 @@ impl Asset {
 impl Asset {
     /// Packs small maps of the first tile, and shows what is in them.
     pub fn look_into(&mut self, ctx: &egui::Context) {
-        let (Some(mut order), Some(low)) = (self.wanted(), self.low().cloned()) else {
+        let (Some(task), Some(low)) = (self.wanted(), self.low().cloned()) else {
             return;
         };
+        let mut order = task.order;
         order.size = crate::unpack::SIDE;
         let bake = self.fitting().cloned();
         let schemes = self.history.now().textures().packed;
@@ -375,7 +565,7 @@ impl Asset {
                     }
                     Ok(())
                 };
-                count(&order, &low.scene, bake, &mut shop, &go_on, &mut take)?;
+                count(&order, &low.scene, bake, &mut shop, &go_on, None, &mut take)?;
                 out.ok_or(Fault::Internal)
             };
             let parts = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work));
@@ -389,7 +579,7 @@ impl PeltItApp {
     /// Counts the textures in their full size and writes them to `folder`.
     pub(crate) fn write_textures(&mut self, ctx: &egui::Context, folder: PathBuf, sure: bool) {
         let asset = &mut self.asset;
-        let Some(mut order) = asset.wanted() else {
+        let Some(mut order) = asset.wanted().map(|t| t.order) else {
             return;
         };
         let (Some(low), how) = (asset.low().cloned(), asset.history.now().textures()) else {
@@ -431,6 +621,7 @@ impl PeltItApp {
                     bake.as_deref().map(|b| &*b.set),
                     &mut shop,
                     &|| true,
+                    None,
                     &mut |_, maps| {
                         for (_, part) in &parts {
                             let Some(file) = left.next() else { break };

@@ -341,6 +341,23 @@ fn coloured(color: [f32; 3]) -> Graph {
     graph
 }
 
+fn plain_wear(
+    engine: &mut Engine,
+    layers: &[Layer<'_>],
+    scene: &peltit_mesh::Scene,
+    square: Square,
+    has: &dyn Fn(peltit_graph::Baked) -> bool,
+) -> Result<peltit_graph::Maps, Trouble> {
+    let tools = Tools {
+        engine,
+        studio: &mut Studio::default(),
+        has,
+        go_on: &|| true,
+        stage: None,
+    };
+    wear(tools, layers, scene, square)
+}
+
 #[test]
 fn each_part_wears_its_own_material_over_the_baked_maps() {
     use glam::Vec2;
@@ -361,6 +378,7 @@ fn each_part_wears_its_own_material_over_the_baked_maps() {
     };
     let (red, blue) = (coloured([1.0, 0.0, 0.0]), coloured([0.0, 0.0, 1.0]));
     let right = |_: u32, t: u32| t >= 2;
+    let look = Look::default();
     let mut adjust = std::collections::BTreeMap::new();
     let layer = |graph, on| Layer {
         adjust: &adjust,
@@ -368,6 +386,7 @@ fn each_part_wears_its_own_material_over_the_baked_maps() {
         times: [1, 1],
         offset: [0.0; 2],
         on,
+        look: &look,
     };
     let layers = [layer(&red, None), layer(&blue, Some(&right))];
     let mut engine = Engine::default();
@@ -376,7 +395,7 @@ fn each_part_wears_its_own_material_over_the_baked_maps() {
     let baked = std::iter::once((Baked::Ao, (1, std::sync::Arc::new(shadow))));
     engine.set_baked(baked.collect());
     let has = |b| b == Baked::Ao;
-    let maps = wear(&mut engine, &layers, &scene, (0, 100, 4), &has, &|| true).unwrap();
+    let maps = plain_wear(&mut engine, &layers, &scene, (0, 100, 4), &has).unwrap();
     let base = &maps[&Channel::BaseColor];
     assert_eq!(base.pixel(20, 50), [65535, 0, 0]);
     assert_eq!(base.pixel(75, 50), [0, 0, 65535]);
@@ -386,15 +405,7 @@ fn each_part_wears_its_own_material_over_the_baked_maps() {
     assert_eq!(maps[&Channel::Ao].pixel(75, 50), [20000]);
     assert_eq!(maps.len(), Channel::ALL.len());
     // Without one below, the rest is plain.
-    let maps = wear(
-        &mut engine,
-        &layers[1..],
-        &scene,
-        (0, 100, 0),
-        &has,
-        &|| true,
-    )
-    .unwrap();
+    let maps = plain_wear(&mut engine, &layers[1..], &scene, (0, 100, 0), &has).unwrap();
     let base = &maps[&Channel::BaseColor];
     assert_eq!(base.pixel(20, 50), [32768; 3]);
     assert_eq!(base.pixel(75, 50), [0, 0, 65535]);
@@ -410,8 +421,9 @@ fn each_part_wears_its_own_material_over_the_baked_maps() {
         times: [2, 1],
         offset: [0.5, 0.0],
         on: None,
+        look: &look,
     }];
-    let maps = wear(&mut engine, &layers, &scene, (0, 16, 0), &has, &|| true).unwrap();
+    let maps = plain_wear(&mut engine, &layers, &scene, (0, 16, 0), &has).unwrap();
     assert_eq!(maps[&Channel::BaseColor].pixel(3, 3), [0, 32768, 32768]);
     adjust.clear();
     let layer = |graph, on| Layer {
@@ -420,6 +432,7 @@ fn each_part_wears_its_own_material_over_the_baked_maps() {
         times: [1, 1],
         offset: [0.0; 2],
         on,
+        look: &look,
     };
     // A fault names its layer.
     let mut broken = blue.clone();
@@ -430,7 +443,7 @@ fn each_part_wears_its_own_material_over_the_baked_maps() {
     let from = broken.add(Op::Baked { map }, &[], [0.0; 2]);
     broken.add(end, &[Some(from)], [0.0; 2]);
     let layers = [layer(&red, None), layer(&broken, Some(&right))];
-    let trouble = wear(&mut engine, &layers, &scene, (0, 16, 0), &has, &|| true).unwrap_err();
+    let trouble = plain_wear(&mut engine, &layers, &scene, (0, 16, 0), &has).unwrap_err();
     assert_eq!(trouble.layer, 1);
 }
 
@@ -664,4 +677,211 @@ fn damaged_files_do_no_harm() {
     }
     // Nothing is left lying about.
     assert_eq!(fs::read_dir(library.root()).unwrap().count(), 1);
+}
+
+/// A square metre whose map is all of it.
+fn board() -> peltit_mesh::Scene {
+    use glam::{Vec2, Vec3};
+    let at = |x: f32, y: f32| (Vec3::new(x, y, 0.0), Vec2::new(x, 1.0 - y));
+    let all = [at(0.0, 0.0), at(1.0, 0.0), at(1.0, 1.0), at(0.0, 1.0)];
+    let part = peltit_mesh::Part {
+        points: all.map(|a| a.0).to_vec(),
+        triangles: vec![[0, 1, 2], [0, 2, 3]],
+        uvs: vec![
+            [all[0].1, all[1].1, all[2].1],
+            [all[0].1, all[2].1, all[3].1],
+        ],
+        ..Default::default()
+    };
+    peltit_mesh::Scene {
+        parts: vec![part],
+        ..Default::default()
+    }
+}
+
+fn dash(from: [f32; 2], to: [f32; 2], ink: peltit_paint::Ink) -> peltit_paint::Mark {
+    use glam::Vec3;
+    use peltit_paint::{Brush, Mark, Point, What};
+    let point = |[x, y]: [f32; 2]| Point::new(Vec3::new(x, y, 0.0), Vec3::Z);
+    let brush = Brush {
+        radius: 0.1,
+        hard: 0.5,
+        ..Brush::default()
+    };
+    Mark {
+        what: What::Stroke {
+            brush,
+            paths: vec![vec![point(from), point(to)]],
+            up: Vec3::Y,
+            curve: None,
+        },
+        erase: false,
+        ink,
+        seed: 1,
+    }
+}
+
+#[test]
+fn a_painted_layer_shows_where_the_brush_was_and_the_stage_agrees() {
+    use peltit_paint::{Ink, Marks};
+    let (red, blue) = (coloured([1.0, 0.0, 0.0]), coloured([0.0, 0.0, 1.0]));
+    let adjust = std::collections::BTreeMap::new();
+    let scene = board();
+    let ink = Ink {
+        color: Some([0.0, 1.0, 0.0]),
+        height: Some(0.9),
+        ..Ink::default()
+    };
+    let across = dash([0.2, 0.5], [0.8, 0.5], Ink::default());
+    let base = Look::default();
+    let none = Graph::default();
+    let top = Look {
+        marks: Marks::default().with(dash([0.5, 0.2], [0.5, 0.8], ink)),
+        strength: 0.8,
+        mode: peltit_graph::Mode::Screen,
+        ..Look::painted(true)
+    };
+    for blur in [0.0, 20.0] {
+        let mut look = Look::painted(false);
+        look.mask = Some(Mask {
+            blur,
+            ..Mask::default()
+        });
+        let run = |look: &Look, stage: Option<&mut Stage>| {
+            let layer = |graph, look| Layer {
+                graph,
+                times: [1, 1],
+                offset: [0.0; 2],
+                adjust: &adjust,
+                on: None,
+                look,
+            };
+            let layers = [layer(&red, &base), layer(&blue, look), layer(&none, &top)];
+            let tools = Tools {
+                engine: &mut Engine::default(),
+                studio: &mut Studio::default(),
+                has: &|_| false,
+                go_on: &|| true,
+                stage: stage.map(|s| (1, s)),
+            };
+            wear(tools, &layers, &scene, (0, 256, 8)).unwrap()
+        };
+        let mut stage = Stage::default();
+        let before = run(&look, Some(&mut stage));
+        assert_eq!(before[&Channel::BaseColor].pixel(60, 128), [65535, 0, 0]);
+        // Drawn on the stage piece by piece.
+        let mut empty = across.clone();
+        let peltit_paint::What::Stroke { paths, .. } = &mut empty.what else {
+            unreachable!()
+        };
+        let points = std::mem::take(paths).remove(0);
+        stage.open(&empty);
+        let mut changed = stage.grow(&[points[..1].to_vec()], false);
+        changed.extend(stage.grow(&[points[1..].to_vec()], false));
+        changed.extend(stage.close(&std::sync::Arc::new(across.clone())));
+        look.marks = look.marks.with(across.clone());
+        let after = run(&look, None);
+        let blue_there = after[&Channel::BaseColor].pixel(60, 128);
+        assert!(
+            blue_there[2] > 60000 && blue_there[0] < 6000,
+            "{blue_there:?}"
+        );
+        // The green dash is over both, and leans the normals at its edge.
+        assert!(after[&Channel::BaseColor].pixel(128, 80)[1] > 50000);
+        let lean = after[&Channel::Normal].pixel(128 - 20, 80)[0];
+        assert!(lean < 30000, "{lean}");
+        assert!(after[&Channel::Normal].pixel(128 + 20, 80)[0] > 35000);
+        let wrong = |stage: &Stage, maps: &peltit_graph::Maps| {
+            let mut most = 0;
+            for y in (0..256).step_by(64) {
+                for x in (0..256).step_by(64) {
+                    let (side, shown) = stage.pixels(&Patch { tile: 0, x, y }).unwrap();
+                    for (i, p) in shown[0].chunks(4).enumerate() {
+                        let (px, py) = (x + i as u32 % side, y + i as u32 / side);
+                        for (a, b) in p.iter().zip(maps[&Channel::BaseColor].pixel(px, py)) {
+                            most = most.max((i32::from(*a) - i32::from(*b) / 257).abs());
+                        }
+                    }
+                }
+            }
+            most
+        };
+        assert!(wrong(&stage, &after) <= 1, "blur {blur}");
+        // Every block that is not told to be new is as it was.
+        for y in (0..256).step_by(64) {
+            for x in (0..256).step_by(64) {
+                let patch = Patch { tile: 0, x, y };
+                if !changed.contains(&patch) {
+                    let i = (x + 5, y + 5);
+                    let maps = (&before[&Channel::BaseColor], &after[&Channel::BaseColor]);
+                    assert_eq!(maps.0.pixel(i.0, i.1), maps.1.pixel(i.0, i.1));
+                }
+            }
+        }
+        assert!(!stage.go_to(&Marks::default()).is_empty());
+        assert!(wrong(&stage, &before) <= 1);
+        assert_eq!(stage.end().len(), 1);
+    }
+}
+
+#[test]
+fn a_smart_mask_and_modes_do_what_they_say() {
+    use peltit_graph::{Baked, Mode};
+    let (red, blue) = (coloured([1.0, 0.0, 0.0]), coloured([0.0, 0.0, 1.0]));
+    let adjust = std::collections::BTreeMap::new();
+    let scene = board();
+    let mut engine = Engine::default();
+    let mut curved = Image::new(64, 64, 1);
+    for (i, v) in curved.data.iter_mut().enumerate() {
+        *v = if i % 64 < 8 { 60000 } else { 32768 };
+    }
+    let baked = std::iter::once((Baked::Curvature, (1, std::sync::Arc::new(curved))));
+    engine.set_baked(baked.collect());
+    let mut run = |look: Look| {
+        let base = Look::default();
+        let layer = |graph, look| Layer {
+            graph,
+            times: [1, 1],
+            offset: [0.0; 2],
+            adjust: &adjust,
+            on: None,
+            look,
+        };
+        let layers = [layer(&red, &base), layer(&blue, &look)];
+        let has = |b| b == Baked::Curvature;
+        plain_wear(&mut engine, &layers, &scene, (0, 64, 2), &has).unwrap()
+    };
+    let mask = Mask {
+        smart: Some(Smart {
+            uneven: 0.0,
+            ..Smart::default()
+        }),
+        ..Mask::default()
+    };
+    let maps = run(Look {
+        mask: Some(mask),
+        ..Look::default()
+    });
+    let base = &maps[&Channel::BaseColor];
+    assert_eq!(base.pixel(3, 30), [0, 0, 65535]);
+    assert_eq!(base.pixel(30, 30), [65535, 0, 0]);
+    let turned = Mask {
+        invert: true,
+        ..mask
+    };
+    let maps = run(Look {
+        mask: Some(turned),
+        ..Look::default()
+    });
+    assert_eq!(maps[&Channel::BaseColor].pixel(30, 30), [0, 0, 65535]);
+    let maps = run(Look {
+        mode: Mode::Add,
+        ..Look::default()
+    });
+    assert_eq!(maps[&Channel::BaseColor].pixel(30, 30), [65535, 0, 65535]);
+    let maps = run(Look {
+        off: vec![Channel::BaseColor],
+        ..Look::default()
+    });
+    assert_eq!(maps[&Channel::BaseColor].pixel(30, 30), [65535, 0, 0]);
 }

@@ -206,6 +206,9 @@ pub enum Ask {
     Materials,
     MaterialFolder,
     Photo,
+    /// Sets of brushes or pictures for new ones, and where to write a set.
+    Brushes,
+    BrushesAs,
     /// Where `sbsrender` of Adobe is.
     SubstanceTool,
     /// Where to write the material that is picked in the library.
@@ -260,6 +263,7 @@ pub struct Asset {
     pub uv: Uv,
     pub bake: Bake,
     pub dress: Dress,
+    pub paint: crate::paint::Painting,
     pub export: Export,
     pub ask: Option<Ask>,
     pub news: (Sender<News>, Receiver<News>),
@@ -283,6 +287,7 @@ impl Default for Asset {
             uv: Uv::default(),
             bake: Bake::default(),
             dress: Dress::default(),
+            paint: Default::default(),
             export: Export::default(),
             ask: None,
             news: channel(),
@@ -740,6 +745,10 @@ impl PeltItApp {
                         None => {}
                     }
                 }
+                News::Picked(files, Ask::Brushes) => self.brushes_picked(files),
+                News::Picked(files, Ask::BrushesAs) => {
+                    files.iter().take(1).for_each(|f| self.brushes_save(f));
+                }
                 News::Picked(files, Ask::SubstanceTool) => {
                     self.settings.substance = files.into_iter().next();
                 }
@@ -764,7 +773,7 @@ impl PeltItApp {
                         self.note(event);
                     }
                 }
-                News::Dressed(job, result) => self.asset.dress_news(job, *result),
+                News::Dressed(job, result) => self.asset.dress_news(ctx, job, *result),
                 News::Picture(picture) => self.asset.picture_news(picture),
                 News::MapsWritten(folder, result) => self.maps_written(&folder, result),
                 News::Exported(done) => self.asset_written(done.0, done.1),
@@ -1040,9 +1049,14 @@ impl PeltItApp {
         }
         if matches!(
             ask,
-            Ask::MaterialAs | Ask::NormalAs | Ask::EnlargeAs | Ask::RecipeAs
+            Ask::MaterialAs | Ask::NormalAs | Ask::EnlargeAs | Ask::RecipeAs | Ask::BrushesAs
         ) {
-            let dialog = if ask == Ask::RecipeAs {
+            let dialog = if ask == Ask::BrushesAs {
+                dialog
+                    .set_title(self.tr.tr("shelf-export"))
+                    .set_file_name(self.brushes.file_name(&self.tr))
+                    .add_filter("PeltIt", &[peltit_paint::KIT_EXTENSION])
+            } else if ask == Ask::RecipeAs {
                 dialog
                     .set_title(self.tr.tr("shelf-export"))
                     .set_file_name(self.recipe_name())
@@ -1087,6 +1101,12 @@ impl PeltItApp {
         );
         let dialog = if ask == Ask::SubstanceTool {
             dialog.set_title(self.tr.tr("substance-show"))
+        } else if ask == Ask::Brushes {
+            let mut all = vec![peltit_paint::KIT_EXTENSION];
+            all.extend(peltit_texture::EXTENSIONS);
+            dialog
+                .set_title(self.tr.tr("brush-import"))
+                .add_filter(self.tr.tr("brush-files"), &all)
         } else if ask == Ask::Materials {
             dialog
                 .set_title(self.tr.tr("shelf-import-files"))

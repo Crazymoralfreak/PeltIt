@@ -58,6 +58,35 @@ pub enum Mode {
     Lighten,
 }
 
+impl Mode {
+    pub const ALL: [Mode; 8] = [
+        Mode::Mix,
+        Mode::Multiply,
+        Mode::Screen,
+        Mode::Overlay,
+        Mode::Add,
+        Mode::Subtract,
+        Mode::Darken,
+        Mode::Lighten,
+    ];
+
+    /// `b` over `a`, from 0 to 1.
+    pub fn of(self, a: f32, b: f32) -> f32 {
+        let v = match self {
+            Mode::Mix => b,
+            Mode::Multiply => a * b,
+            Mode::Screen => 1.0 - (1.0 - a) * (1.0 - b),
+            Mode::Overlay if a < 0.5 => 2.0 * a * b,
+            Mode::Overlay => 1.0 - 2.0 * (1.0 - a) * (1.0 - b),
+            Mode::Add => a + b,
+            Mode::Subtract => a - b,
+            Mode::Darken => a.min(b),
+            Mode::Lighten => a.max(b),
+        };
+        v.clamp(0.0, 1.0)
+    }
+}
+
 /// A map that was baked for the asset.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -263,6 +292,14 @@ const COLOR: Socket = Socket {
 };
 
 impl Op {
+    /// Whether it makes an image of its own that repeats.
+    pub fn repeats(&self) -> bool {
+        matches!(
+            self,
+            Op::Noise { .. } | Op::Pattern { .. } | Op::Image { .. }
+        )
+    }
+
     pub fn sockets(&self) -> &'static [Socket] {
         match self {
             Op::Value { .. }

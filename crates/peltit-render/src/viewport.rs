@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use egui::Color32;
 use egui_wgpu::wgpu;
 use peltit_ui_kit::ViewportPalette;
@@ -120,8 +122,11 @@ pub enum Coat {
 pub const LAYERS: usize = 4;
 
 /// Square images to put on the model, one for each tile of UDIM.
+#[derive(Clone)]
 pub struct Skin {
     pub coat: Coat,
+    /// Tells it apart from others; a change by the brush keeps it.
+    number: u64,
     size: u32,
     /// By tile, then by size: each level half of the one before.
     tiles: Vec<Vec<Vec<u8>>>,
@@ -154,8 +159,10 @@ impl Skin {
             }
             levels
         });
+        static NUMBER: AtomicU64 = AtomicU64::new(1);
         Some(Self {
             coat,
+            number: NUMBER.fetch_add(1, Ordering::Relaxed),
             size,
             tiles: tiles.collect(),
         })
@@ -163,6 +170,56 @@ impl Skin {
 
     pub fn size(&self) -> u32 {
         self.size
+    }
+
+    pub fn number(&self) -> u64 {
+        self.number
+    }
+
+    /// RGBA of the largest image `number` at a place from 0 to 1.
+    pub fn at(&self, number: usize, x: f32, y: f32) -> Option<[u8; 4]> {
+        let image = self.tiles.get(number)?.first()?;
+        let of =
+            |v: f32| ((v.clamp(0.0, 1.0) * self.size as f32) as usize).min(self.size as usize - 1);
+        let i = (of(y) * self.size as usize + of(x)) * 4;
+        image.get(i..i + 4)?.try_into().ok()
+    }
+
+    /// Puts a block into image `number`, in all sizes.
+    pub fn patch(&mut self, number: usize, [x, y]: [u32; 2], block: &Block) {
+        let size = self.size as usize;
+        let (x, y) = (x as usize, y as usize);
+        let Some(levels) = self.tiles.get_mut(number) else {
+            return;
+        };
+        if x + block.wide > size || y + block.high > size {
+            return;
+        }
+        // Halves of a block are halves of the image only on its own grid.
+        let grid = |level: usize| [x, y].iter().all(|v| v % (1 << level) == 0);
+        for level in 0..levels.len() {
+            let (wide, high) = (block.wide >> level, block.high >> level);
+            if let Some(from) = block.levels.get(level).filter(|_| grid(level)) {
+                let (side, x, y) = (size >> level, x >> level, y >> level);
+                for (row, from) in from.chunks_exact(wide * 4).take(high).enumerate() {
+                    let to = ((y + row) * side + x) * 4;
+                    levels[level][to..to + wide * 4].copy_from_slice(from);
+                }
+                continue;
+            }
+            let (low, high_levels) = levels.split_at_mut(level);
+            let (from, to) = (&low[level - 1], &mut high_levels[0]);
+            let (wide, half) = (size >> (level - 1), size >> level);
+            let ends = |a: usize, n: usize| (a >> level, ((a + n - 1) >> level).min(half - 1));
+            let ((x0, x1), (y0, y1)) = (ends(x, block.wide), ends(y, block.high));
+            for y in y0..=y1 {
+                for x in x0..=x1 {
+                    let pixel = mean(from, wide, x, y);
+                    let i = (y * half + x) * 4;
+                    to[i..i + 4].copy_from_slice(&pixel);
+                }
+            }
+        }
     }
 
     /// A tile with as few pixels as do for a side of `wanted`, none longer
@@ -177,6 +234,55 @@ impl Skin {
     }
 }
 
+/// A part of an image with its smaller sizes, made ready on another thread.
+pub struct Block {
+    wide: usize,
+    high: usize,
+    /// Never empty.
+    levels: Vec<Vec<u8>>,
+}
+
+impl Block {
+    /// None when `pixels` are not whole rows of `wide` pixels.
+    pub fn new(wide: u32, pixels: Vec<u8>) -> Option<Self> {
+        let wide = wide as usize;
+        if wide == 0 || pixels.is_empty() || !pixels.len().is_multiple_of(wide * 4) {
+            return None;
+        }
+        let high = pixels.len() / (wide * 4);
+        let mut levels = vec![pixels];
+        let mut side = wide;
+        while wide == high && side > 1 && side.is_multiple_of(2) {
+            let from = &levels[levels.len() - 1];
+            let half = side / 2;
+            let one = |i| mean(from, side, i % half, i / half);
+            let level = (0..half * half).flat_map(one).collect();
+            levels.push(level);
+            side = half;
+        }
+        Some(Self { wide, high, levels })
+    }
+
+    pub fn size(&self) -> [u32; 2] {
+        [self.wide as u32, self.high as u32]
+    }
+}
+
+/// What pixel `x`, `y` of the half size covers in an image `side` wide.
+fn mean(from: &[u8], side: usize, x: usize, y: usize) -> [u8; 4] {
+    let at = |x: usize, y: usize| (y * side + x) * 4;
+    let four = [
+        at(2 * x, 2 * y),
+        at(2 * x + 1, 2 * y),
+        at(2 * x, 2 * y + 1),
+        at(2 * x + 1, 2 * y + 1),
+    ];
+    std::array::from_fn(|c| {
+        let sum: u32 = four.iter().map(|i| u32::from(from[i + c])).sum();
+        ((sum + 2) / 4) as u8
+    })
+}
+
 /// An image of `side` pixels at half the size.
 fn halved(from: &[u8], side: usize) -> Vec<u8> {
     let half = side / 2;
@@ -185,20 +291,43 @@ fn halved(from: &[u8], side: usize) -> Vec<u8> {
         .enumerate()
         .for_each(|(y, row)| {
             for (x, to) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-                let at = |x: usize, y: usize| (y * side + x) * 4;
-                let four = [
-                    at(2 * x, 2 * y),
-                    at(2 * x + 1, 2 * y),
-                    at(2 * x, 2 * y + 1),
-                    at(2 * x + 1, 2 * y + 1),
-                ];
-                for (c, to) in to.iter_mut().enumerate() {
-                    let sum: u32 = four.iter().map(|i| u32::from(from[i + c])).sum();
-                    *to = ((sum + 2) / 4) as u8;
-                }
+                *to = mean(from, side, x, y);
             }
         });
     out
+}
+
+/// Sends a part of an image of the skin in one of its sizes to the card.
+fn send(
+    queue: &wgpu::Queue,
+    texture: &wgpu::Texture,
+    skin: &Skin,
+    (z, level): (u32, u32),
+    [x0, y0, x1, y1]: [u32; 4],
+) {
+    if x1 <= x0 || y1 <= y0 {
+        return;
+    }
+    let side = u64::from(skin.size >> level);
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture,
+            mip_level: level,
+            origin: wgpu::Origin3d { x: x0, y: y0, z },
+            aspect: wgpu::TextureAspect::All,
+        },
+        &skin.tiles[z as usize][level as usize],
+        wgpu::TexelCopyBufferLayout {
+            offset: (u64::from(y0) * side + u64::from(x0)) * 4,
+            bytes_per_row: Some(side as u32 * 4),
+            rows_per_image: None,
+        },
+        wgpu::Extent3d {
+            width: x1 - x0,
+            height: y1 - y0,
+            depth_or_array_layers: 1,
+        },
+    );
 }
 
 struct Target {
@@ -222,6 +351,8 @@ pub struct Viewport {
     group: wgpu::BindGroup,
     /// What the shader has to know of the skin.
     skin: [f32; 4],
+    /// The images of the skin, and which skin it is.
+    images: Option<(u64, wgpu::Texture)>,
     background: wgpu::RenderPipeline,
     grid: wgpu::RenderPipeline,
     mesh: wgpu::RenderPipeline,
@@ -380,6 +511,7 @@ impl Viewport {
             layout,
             group,
             skin: [0.0; 4],
+            images: None,
             target: None,
             buffers: None,
             marks: None,
@@ -437,37 +569,16 @@ impl Viewport {
             let none = skin_texture(device, 1, 1, 1);
             self.group = bind(device, &self.layout, &self.uniforms, &none);
             self.skin = [0.0; 4];
+            self.images = None;
             return;
         };
         let count = skin.tiles.len() as u32;
         let levels = skin.size.ilog2() + 1;
         let texture = skin_texture(device, skin.size, count, levels);
-        for (z, tile) in skin.tiles.iter().enumerate() {
-            for (level, pixels) in tile.iter().enumerate() {
+        for z in 0..count {
+            for level in 0..levels {
                 let side = skin.size >> level;
-                queue.write_texture(
-                    wgpu::TexelCopyTextureInfo {
-                        texture: &texture,
-                        mip_level: level as u32,
-                        origin: wgpu::Origin3d {
-                            x: 0,
-                            y: 0,
-                            z: z as u32,
-                        },
-                        aspect: wgpu::TextureAspect::All,
-                    },
-                    pixels,
-                    wgpu::TexelCopyBufferLayout {
-                        offset: 0,
-                        bytes_per_row: Some(side * 4),
-                        rows_per_image: None,
-                    },
-                    wgpu::Extent3d {
-                        width: side,
-                        height: side,
-                        depth_or_array_layers: 1,
-                    },
-                );
+                send(queue, &texture, skin, (z, level), [0, 0, side, side]);
             }
         }
         self.group = bind(device, &self.layout, &self.uniforms, &texture);
@@ -481,6 +592,32 @@ impl Viewport {
             _ => count,
         };
         self.skin = [kind, count as f32, flip, 0.0];
+        self.images = Some((skin.number, texture));
+    }
+
+    /// Sends what [`Skin::patch`] has changed: images and the pixels of
+    /// their largest size, from left, top to right, bottom. False when the
+    /// card has another skin.
+    pub fn patch_skin(
+        &mut self,
+        queue: &wgpu::Queue,
+        skin: &Skin,
+        places: &[(u32, [u32; 4])],
+    ) -> bool {
+        let Some((_, texture)) = self.images.as_ref().filter(|i| i.0 == skin.number) else {
+            return false;
+        };
+        for (z, [x0, y0, x1, y1]) in places {
+            let levels = skin.tiles.get(*z as usize).map_or(0, Vec::len) as u32;
+            for level in 0..levels {
+                let side = skin.size >> level;
+                let end = |v: u32| (((v.max(1) - 1) >> level) + 1).min(side);
+                let place = [x0 >> level, y0 >> level, end(*x1), end(*y1)];
+                send(queue, texture, skin, (*z, level), place);
+            }
+        }
+        self.drawn = None;
+        true
     }
 
     /// Takes the thick lines to draw on the model.
@@ -736,5 +873,35 @@ fn uniforms(view: &View, size: [u32; 2], skin: [f32; 4]) -> Uniforms {
             0.0,
         ],
         light: view.look.place.light(view.look.turn),
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_small_change_gives_what_a_new_skin_would() {
+        let size = 32usize;
+        let mut image: Vec<u8> = (0..size * size * 4).map(|i| (i * 7 % 251) as u8).collect();
+        let mut skin = Skin::new(Coat::Flat, size as u32, vec![image.clone()]).unwrap();
+        for ([x, y], side, high) in [([5, 9], 7, 3), ([24, 24], 8, 8), ([0, 0], 1, 1)] {
+            let pixels: Vec<u8> = (0..side * high * 4).map(|i| (i * 13 % 256) as u8).collect();
+            for (i, p) in pixels.chunks(4).enumerate() {
+                let to = ((y + i / side) * size + x + i % side) * 4;
+                image[to..to + 4].copy_from_slice(p);
+            }
+            let block = Block::new(side as u32, pixels).unwrap();
+            skin.patch(0, [x as u32, y as u32], &block);
+        }
+        let new = Skin::new(Coat::Flat, size as u32, vec![image]).unwrap();
+        assert_eq!(skin.tiles, new.tiles);
+        // What does not fit is left alone.
+        let nines = Block::new(8, vec![9; 8 * 4]).unwrap();
+        skin.patch(0, [30, 0], &nines);
+        skin.patch(3, [0, 0], &nines);
+        assert!(Block::new(8, vec![9; 7]).is_none());
+        assert_eq!(skin.tiles, new.tiles);
     }
 }

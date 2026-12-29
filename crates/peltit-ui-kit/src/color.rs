@@ -5,12 +5,12 @@
 
 use egui::Color32;
 
-/// Parses `#RRGGBB`.
 /// `#RRGGBB` of `c`, alpha left out.
 pub fn to_hex(c: Color32) -> String {
     format!("#{:02X}{:02X}{:02X}", c.r(), c.g(), c.b())
 }
 
+/// Parses `#RRGGBB`.
 pub fn parse_hex(text: &str) -> Option<Color32> {
     let hex = text.strip_prefix('#')?;
     if hex.len() != 6 || !hex.is_ascii() {
@@ -18,6 +18,11 @@ pub fn parse_hex(text: &str) -> Option<Color32> {
     }
     let byte = |i: usize| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok();
     Some(Color32::from_rgb(byte(0)?, byte(2)?, byte(4)?))
+}
+
+/// A colour that is data, as that of paint, and not a part of the look.
+pub fn rgb(r: u8, g: u8, b: u8) -> Color32 {
+    Color32::from_rgb(r, g, b)
 }
 
 fn to_linear(v: u8) -> f32 {

@@ -32,6 +32,7 @@ peltit-help = { path = "../peltit-help" }
 peltit-mcp = { path = "../peltit-mcp" }
 peltit-material = { path = "../peltit-material" }
 peltit-mesh = { path = "../peltit-mesh" }
+peltit-paint = { path = "../peltit-paint" }
 peltit-project = { path = "../peltit-project" }
 peltit-redact = { path = "../peltit-redact" }
 peltit-render = { path = "../peltit-render" }

@@ -13,7 +13,7 @@ use peltit_ui_kit::{Icon, Palette};
 use serde::{Deserialize, Serialize};
 
 use crate::asset::Asset;
-use crate::{PeltItApp, maps_view, parameters, tour, uv_view, view3d};
+use crate::{PeltItApp, maps_view, paint_panel, parameters, tour, uv_view, view3d};
 
 /// A panel of the asset page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -24,15 +24,17 @@ pub enum Panel {
     Parameters,
     Materials,
     Graph,
+    Paint,
 }
 
 impl Panel {
-    pub const ALL: [Panel; 6] = [
+    pub const ALL: [Panel; 7] = [
         Panel::View,
         Panel::Uv,
         Panel::Maps,
         Panel::Materials,
         Panel::Graph,
+        Panel::Paint,
         Panel::Parameters,
     ];
 
@@ -44,6 +46,7 @@ impl Panel {
             Panel::Parameters => "panel-parameters",
             Panel::Materials => "panel-materials",
             Panel::Graph => "panel-graph",
+            Panel::Paint => "panel-paint",
         }
     }
 
@@ -56,6 +59,7 @@ impl Panel {
             Panel::Parameters => ("panel-parameters-empty", "panel-parameters-empty-next"),
             Panel::Materials => ("panel-materials", "shelf-empty"),
             Panel::Graph => ("flow-empty", "flow-empty-next"),
+            Panel::Paint => ("panel-paint-empty", "panel-paint-empty-next"),
         }
     }
 
@@ -67,6 +71,7 @@ impl Panel {
             Panel::Parameters => Icon::GEAR,
             Panel::Materials => Icon::SPHERE,
             Panel::Graph => Icon::FLOW,
+            Panel::Paint => Icon::BRUSH,
         }
     }
 }
@@ -110,7 +115,12 @@ impl Preset {
     fn make(self) -> DockState<Panel> {
         let mut dock = DockState::new(vec![Panel::View]);
         let tree = dock.main_surface_mut();
-        let [view, _] = tree.split_right(NodeIndex::root(), 0.78, vec![Panel::Parameters]);
+        let side = match self {
+            Preset::Painting => vec![Panel::Paint, Panel::Parameters],
+            // It comes when the brush is taken.
+            _ => vec![Panel::Parameters],
+        };
+        let [view, _] = tree.split_right(NodeIndex::root(), 0.78, side);
         match self {
             Preset::Uv => {
                 let side = vec![Panel::Uv, Panel::Maps, Panel::Materials, Panel::Graph];
@@ -189,6 +199,10 @@ impl Layouts {
 
     fn set_shown(&mut self, panel: Panel, shown: bool) {
         if shown && !self.shows(panel) {
+            // Beside the parameters, when they are there.
+            if let Some(place) = self.dock.find_tab(&Panel::Parameters) {
+                self.dock.set_focused_node_and_surface(place.node_path());
+            }
             self.dock.push_to_focused_leaf(panel);
         } else if !shown && panel != Panel::View {
             self.dock.retain_tabs(|t| *t != panel);
@@ -238,6 +252,7 @@ struct Viewer<'a> {
     asset: &'a mut Asset,
     shelf: &'a mut crate::shelf::Shelf,
     flow: &'a mut crate::flow::Flow,
+    brushes: &'a mut crate::brushes::Brushes,
 }
 
 impl TabViewer for Viewer<'_> {
@@ -264,6 +279,9 @@ impl TabViewer for Viewer<'_> {
                 return maps_view::show(ui, self.asset, self.tr);
             }
             Panel::Parameters if started => return parameters::show(ui, self.asset, self.tr),
+            Panel::Paint if self.asset.can_paint() => {
+                return paint_panel::show(ui, self.asset, self.shelf, self.brushes, self.tr);
+            }
             Panel::Materials => return self.shelf.show(ui, self.asset, self.tr),
             Panel::Graph if !self.asset.worn().is_empty() => {
                 return self.flow.show(ui, self.asset, self.tr);
@@ -371,6 +389,9 @@ impl PeltItApp {
     /// Draws the panels under the header of the asset page.
     pub(crate) fn panels(&mut self, ui: &mut Ui) {
         let p = controls::palette(ui);
+        if std::mem::take(&mut self.asset.paint.reveal) {
+            self.layouts.open(Panel::Paint);
+        }
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(p.surface))
             .show(ui, |ui| {
@@ -386,6 +407,7 @@ impl PeltItApp {
                             asset: &mut self.asset,
                             shelf: &mut self.shelf,
                             flow: &mut self.flow,
+                            brushes: &mut self.brushes,
                         },
                     );
                 name_separators(ui.ctx(), &self.tr);
@@ -508,7 +530,8 @@ mod tests {
     fn a_broken_file_gives_the_standard_layout() {
         for text in ["", "{", "[]", "(dock:())"] {
             let layouts = Layouts::from_text(text);
-            assert!(Panel::ALL.into_iter().all(|p| layouts.shows(p)), "{text}");
+            let mut panels = Panel::ALL.into_iter().filter(|p| *p != Panel::Paint);
+            assert!(panels.all(|p| layouts.shows(p)), "{text}");
         }
     }
 
@@ -518,7 +541,16 @@ mod tests {
             let mut layouts = Layouts::default();
             layouts.choose(preset.id());
             assert!(sound(&layouts.dock));
-            assert!(Panel::ALL.into_iter().all(|p| layouts.shows(p)));
+            for panel in Panel::ALL {
+                let on_demand = panel == Panel::Paint && preset != Preset::Painting;
+                assert_eq!(layouts.shows(panel), !on_demand);
+            }
+            // The brush brings its panel, and only once.
+            layouts.open(Panel::Paint);
+            layouts.open(Panel::Paint);
+            let painting = layouts.dock.iter_all_tabs();
+            assert_eq!(painting.filter(|(_, t)| **t == Panel::Paint).count(), 1);
+            assert!(sound(&layouts.dock));
             layouts.set_shown(Panel::View, false);
             assert!(layouts.shows(Panel::View));
         }

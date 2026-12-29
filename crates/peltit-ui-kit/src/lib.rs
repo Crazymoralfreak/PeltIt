@@ -20,7 +20,7 @@ use std::sync::OnceLock;
 use egui::{Color32, Stroke, Theme, ThemePreference, Visuals};
 use serde::{Deserialize, Serialize};
 
-pub use color::{contrast_ratio, parse_hex, to_hex};
+pub use color::{contrast_ratio, parse_hex, rgb, to_hex};
 pub use icon::Icon;
 pub use material::{Sample, heat_colour, material_ball, material_colour};
 

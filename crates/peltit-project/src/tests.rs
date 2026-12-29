@@ -542,3 +542,71 @@ fn a_part_is_copied_with_its_joints() {
     assert!(p.node(new[&retry]).unwrap().inputs.is_empty());
     assert!(p.node(new[&export]).unwrap().inputs[0].no);
 }
+
+#[test]
+fn what_is_painted_moves_with_the_axes_and_the_unit() {
+    use glam::Vec3;
+    use peltit_paint::{Brush, Curve, Ink, Knot, Mark, Marks, Point, What};
+    let mut project = Project::default();
+    let source = |unit, z_up| Source {
+        path: "a_low.obj".into(),
+        frame: Some(Frame { unit, z_up }),
+        more: Vec::new(),
+        repair: None,
+        reduce: None,
+    };
+    project.set_source(Slot::Low, Some(source(1.0, false)));
+    let at = Vec3::new(1.0, 2.0, 3.0);
+    let knot = Knot {
+        at,
+        normal: Vec3::Y,
+        handle: Vec3::X,
+        size: 1.0,
+    };
+    let mark = Mark {
+        what: What::Stroke {
+            brush: Brush::default(),
+            paths: vec![vec![Point::new(at, Vec3::Y)]],
+            up: Vec3::Y,
+            curve: Some(Curve {
+                knots: vec![knot],
+                closed: false,
+            }),
+        },
+        erase: false,
+        ink: Ink::default(),
+        seed: 0,
+    };
+    let mut layer = Worn::painted("a".into(), None);
+    layer.look.marks = Marks::default().with(mark);
+    let radius = Brush::default().radius;
+    project.set_materials(vec![layer.clone()]);
+    project.set_source(Slot::Low, Some(source(0.01, true)));
+    let marks = project.materials()[0].look.marks.clone();
+    let What::Stroke {
+        brush,
+        paths,
+        curve,
+        ..
+    } = &marks.0[0].what
+    else {
+        unreachable!()
+    };
+    let to = Vec3::new(0.01, 0.03, -0.02);
+    assert!(paths[0][0].at().distance(to) < 1e-6);
+    assert!(paths[0][0].normal().distance(Vec3::NEG_Z) < 1e-3);
+    assert!(curve.as_ref().unwrap().knots[0].at.distance(to) < 1e-6);
+    assert!((brush.radius - radius * 0.01).abs() < 1e-7);
+    // There and back is where it was; another file moves nothing.
+    project.set_source(Slot::Low, Some(source(1.0, false)));
+    let back = &project.materials()[0].look.marks;
+    let What::Stroke { paths, .. } = &back.0[0].what else {
+        unreachable!()
+    };
+    assert!(paths[0][0].at().distance(at) < 1e-5);
+    let kept = back.clone();
+    let mut other = source(0.01, true);
+    other.path = "b_low.obj".into();
+    project.set_source(Slot::Low, Some(other));
+    assert!(project.materials()[0].look.marks == kept);
+}

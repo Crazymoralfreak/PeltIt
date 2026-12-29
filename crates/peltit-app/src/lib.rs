@@ -10,6 +10,7 @@ mod bake;
 mod bake_card;
 mod batch;
 mod brush;
+mod brushes;
 mod canvas;
 mod dress;
 mod enlarge_tool;
@@ -28,6 +29,9 @@ mod measure;
 mod nodes;
 mod normal_tool;
 mod pages;
+mod paint;
+mod paint_panel;
+mod painter;
 mod parameters;
 mod pipeline;
 mod project;
@@ -161,6 +165,7 @@ struct PeltItApp {
     recipes: recipes::Recipes,
     /// The library of materials.
     shelf: shelf::Shelf,
+    brushes: brushes::Brushes,
     normals: Option<normal_tool::NormalTool>,
     enlarge: Option<enlarge_tool::EnlargeTool>,
     networks: ai_page::Networks,
@@ -221,6 +226,7 @@ impl PeltItApp {
             batch: batch::Batch::default(),
             recipes: recipes::Recipes::default(),
             shelf: shelf::Shelf::default(),
+            brushes: brushes::Brushes::default(),
             normals: None,
             enlarge: None,
             networks,
@@ -314,6 +320,7 @@ impl PeltItApp {
         self.export_dialog(&ctx);
         self.overwrite_dialog(&ctx);
         self.shelf_dialogs(&ctx);
+        self.brush_dialog(&ctx);
         self.unpack_dialog(&ctx);
         self.normal_dialog(&ctx);
         self.enlarge_dialog(&ctx);
@@ -437,6 +444,9 @@ impl PeltItApp {
             }
             self.layouts_saved = self.layouts.to_text();
             self.shelf.open(paths.materials_dir());
+            if let Ok(text) = std::fs::read_to_string(paths.brushes_file()) {
+                self.brushes.read(&text);
+            }
         }
         self.begin_project();
         self.note(journal::Event::Started {

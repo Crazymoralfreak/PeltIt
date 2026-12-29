@@ -894,6 +894,8 @@ impl PeltItApp {
             | Ask::StepFolder(_)
             | Ask::RecipeFiles
             | Ask::RecipeAs
+            | Ask::Brushes
+            | Ask::BrushesAs
             | Ask::AgentFolder => {}
         }
     }

@@ -23,6 +23,7 @@ pub enum Course {
     Uv,
     Bake,
     Material,
+    Paint,
     Export,
     Pipeline,
     Assistant,
@@ -37,6 +38,7 @@ impl Course {
             Course::Uv => "uv",
             Course::Bake => "bake",
             Course::Material => "material",
+            Course::Paint => "paint",
             Course::Export => "export",
             Course::Pipeline => "pipeline",
             Course::Assistant => "assistant",
@@ -50,6 +52,7 @@ impl Course {
             Course::Uv => &UV,
             Course::Bake => &BAKE,
             Course::Material => &MATERIAL,
+            Course::Paint => &PAINT,
             Course::Export => &EXPORT,
             Course::Pipeline => &PIPELINE,
             Course::Assistant => &ASSISTANT,
@@ -100,6 +103,9 @@ pub enum Target {
     ChatProposal,
     ChatSetup,
     ChatAccess,
+    PaintSwitch,
+    PaintBrush,
+    PaintPanel,
 }
 
 /// What finishes a step.
@@ -133,6 +139,10 @@ enum Done {
     NodeChosen,
     /// The button was pressed; the tour writes nothing.
     TexturesAsked,
+    /// The brush is in the hand, has left a stroke, and a layer was changed.
+    HandTaken,
+    Stroked,
+    LayerChanged,
     ExportOpened,
     Mended,
     /// The same for the asset.
@@ -229,6 +239,13 @@ const MATERIAL: [Step; 5] = [
     on_asset(Target::MaterialCard, Done::Tuned),
     on_asset(Target::Flow, Done::NodeChosen),
     on_asset(Target::WriteTextures, Done::TexturesAsked),
+];
+
+/// The ball with a material, to be painted.
+const PAINT: [Step; 3] = [
+    on_asset(Target::PaintSwitch, Done::HandTaken),
+    on_asset(Target::PaintBrush, Done::Stroked),
+    on_asset(Target::PaintPanel, Done::LayerChanged),
 ];
 
 /// The ball with a material and a draft bake.
@@ -336,6 +353,9 @@ impl Step {
             Target::ChatProposal => ("tour-chat-accept", "tour-chat-accept-text"),
             Target::ChatSetup => ("tour-chat-setup", "tour-chat-setup-text"),
             Target::ChatAccess => ("tour-chat-access", "tour-chat-access-text"),
+            Target::PaintSwitch => ("tour-hand", "tour-hand-text"),
+            Target::PaintBrush => ("tour-stroke", "tour-stroke-text"),
+            Target::PaintPanel => ("tour-layers", "tour-layers-text"),
         }
     }
 }
@@ -387,6 +407,8 @@ pub struct Tour {
     graph: Option<peltit_graph::Graph>,
     /// How many steps the pipeline had.
     steps: usize,
+    /// The layers as the step found them, without what is painted.
+    layers: Vec<peltit_project::Worn>,
     hint: Vec2,
 }
 
@@ -450,6 +472,7 @@ impl PeltItApp {
                 Course::Uv => sample::unwrapped(render, step),
                 Course::Bake => sample::baked(render, step),
                 Course::Material => sample::dressed(render, step),
+                Course::Paint => sample::painted(render, step),
                 Course::Export => sample::exported(render, step),
                 Course::Pipeline => {
                     if self.files.is_none() {
@@ -478,6 +501,7 @@ impl PeltItApp {
                     Course::Bake => self.layouts.choose(Preset::Baking.id()),
                     Course::Export => self.layouts.choose(Preset::Baking.id()),
                     Course::Material => self.layouts.choose(Preset::Materials.id()),
+                    Course::Paint => self.layouts.choose(Preset::Painting.id()),
                     _ => {}
                 }
             }
@@ -501,6 +525,7 @@ impl PeltItApp {
                 worn.map(|w| crate::dress::flat(&w.graph))
             },
             steps: self.asset.history.now().nodes().len(),
+            layers: crate::dress::unpainted(self.asset.history.now().materials()),
             hint: vec2(HINT_WIDTH, 150.0),
         });
     }
@@ -605,6 +630,12 @@ impl PeltItApp {
                 })
             }
             Done::NodeChosen => self.flow.has_chosen(),
+            Done::HandTaken => asset.paint.on,
+            Done::Stroked => asset.worn().iter().any(|l| !l.look.marks.is_empty()),
+            Done::LayerChanged => {
+                let draft = asset.dress.draft.is_some();
+                !draft && crate::dress::unpainted(asset.worn()) != tour.layers
+            }
             Done::TexturesAsked => asset.ask == Some(crate::asset::Ask::Textures),
             Done::ExportOpened => asset.export.open,
             Done::Mended => still && asset.fitting().is_some_and(|d| !d.draft),

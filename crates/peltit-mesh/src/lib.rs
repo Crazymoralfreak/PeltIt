@@ -208,6 +208,27 @@ pub struct Frame {
     pub z_up: bool,
 }
 
+impl Frame {
+    /// A direction of the file in the axes of the program.
+    fn turn(self, v: Vec3) -> Vec3 {
+        if self.z_up {
+            Vec3::new(v.x, v.z, -v.y)
+        } else {
+            v
+        }
+    }
+
+    /// Turns a direction that was read in this frame as `other` has it.
+    pub fn turned(self, other: Frame, v: Vec3) -> Vec3 {
+        let own = if self.z_up {
+            Vec3::new(v.x, -v.z, v.y)
+        } else {
+            v
+        };
+        other.turn(own)
+    }
+}
+
 impl Format {
     /// The usual frame of files that do not name theirs; None for those that
     /// do.
@@ -261,13 +282,7 @@ impl Scene {
 
     /// Brings a scene of OBJ or STL to metres and Y up.
     fn reframe(&mut self, frame: Frame) {
-        let turn = |v: Vec3| {
-            if frame.z_up {
-                Vec3::new(v.x, v.z, -v.y)
-            } else {
-                v
-            }
-        };
+        let turn = |v: Vec3| frame.turn(v);
         for part in &mut self.parts {
             for p in &mut part.points {
                 *p = turn(*p) * frame.unit;

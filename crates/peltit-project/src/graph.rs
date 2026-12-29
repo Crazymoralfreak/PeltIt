@@ -8,6 +8,7 @@ use std::path::PathBuf;
 
 use peltit_bake::Settings as Bake;
 use peltit_mesh::{Frame, Repair};
+use peltit_paint::Way;
 use peltit_uv::Settings;
 use serde::{Deserialize, Serialize};
 
@@ -349,6 +350,9 @@ impl Project {
             }
             return;
         };
+        if slot == Slot::Low {
+            self.move_strokes(&source);
+        }
         let op = Op::Model {
             slot,
             path: source.path,
@@ -375,6 +379,28 @@ impl Project {
         let repair = self.set_step(id, repair, source.repair.map(|what| Op::Repair { what }));
         let reduction = source.reduce.map(|triangles| Op::Reduce { triangles });
         self.set_step(repair.unwrap_or(id), reduce, reduction);
+    }
+
+    /// What is painted stays on the model when its unit or its axes change.
+    fn move_strokes(&mut self, new: &Source) {
+        let old = self.source(Slot::Low).filter(|s| s.path == new.path);
+        let frames = old.and_then(|s| s.frame).zip(new.frame);
+        let Some((from, to)) = frames.filter(|(a, b)| a != b && a.unit > 0.0) else {
+            return;
+        };
+        let scale = to.unit / from.unit;
+        let turn = |v| from.turned(to, v);
+        let mut layers = self.materials().to_vec();
+        for look in layers.iter_mut().map(|l| &mut l.look) {
+            look.marks = look.marks.moved(&turn, scale);
+            look.lay.size *= scale;
+            if let Way::Camera { right, up } = &mut look.lay.way {
+                (*right, *up) = (turn(*right), turn(*up));
+            }
+        }
+        if layers != self.materials() {
+            self.set_materials(layers);
+        }
     }
 
     /// Puts, changes or takes away the step behind `last`.

@@ -1,17 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Materials on a model: the maps of one tile of its UV, with the relief and
-//! the shadows that were baked for it.
+//! A material made ready for a model: with the relief and the shadows that
+//! were baked for it, and where it lies.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 use glam::Vec2;
-use peltit_graph::{Baked, Channel, Engine, Failure, Graph, Maps, Mode, Op};
+use peltit_graph::{Baked, Channel, Failure, Graph, Mode, Op};
 use peltit_mesh::Scene;
-use peltit_texture::{Image, unit};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
+
+use crate::look::Look;
 
 /// A change to a channel of a material, on the model only.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -96,6 +96,7 @@ pub struct Layer<'a> {
     pub adjust: &'a BTreeMap<Channel, Adjust>,
     /// By part and triangle; None covers all.
     pub on: Option<&'a (dyn Fn(u32, u32) -> bool + Sync)>,
+    pub look: &'a Look,
 }
 
 /// What went wrong, and in which layer.
@@ -107,15 +108,15 @@ pub struct Trouble {
 
 /// The graph with its own repeats, and with the baked relief and shadows
 /// under its ends unless it takes care of them itself.
-fn finished(layer: &Layer<'_>, has: &dyn Fn(Baked) -> bool) -> Graph {
+pub(crate) fn finished(layer: &Layer<'_>, has: &dyn Fn(Baked) -> bool) -> Graph {
     let mut graph = layer.graph.clone();
-    if layer.times != [1, 1] || layer.offset != [0.0; 2] {
-        let source =
-            |op: &Op| matches!(op, Op::Noise { .. } | Op::Pattern { .. } | Op::Image { .. });
+    // Laid from the sides or a camera, it has a size in metres instead.
+    let own = layer.times != [1, 1] || layer.offset != [0.0; 2];
+    if own && !layer.look.lay.needs_places() {
         let sources: Vec<u32> = graph
             .nodes
             .iter()
-            .filter(|n| source(&n.op))
+            .filter(|n| n.op.repeats())
             .map(|n| n.id)
             .collect();
         for id in sources {
@@ -174,7 +175,7 @@ fn finished(layer: &Layer<'_>, has: &dyn Fn(Baked) -> bool) -> Graph {
 }
 
 /// What a channel is where a material says nothing of it.
-fn usual(channel: Channel) -> &'static [f32] {
+pub(crate) fn usual(channel: Channel) -> &'static [f32] {
     match channel {
         Channel::BaseColor => &[0.5, 0.5, 0.5],
         Channel::Metallic => &[0.0],
@@ -186,17 +187,15 @@ fn usual(channel: Channel) -> &'static [f32] {
     }
 }
 
-fn plain(channel: Channel, size: u32) -> Image {
-    let colour: Vec<u16> = usual(channel).iter().map(|v| unit(*v)).collect();
-    let mut out = Image::new(size, size, colour.len() as u8);
-    let pixels = out.data.par_chunks_mut(colour.len());
-    pixels.for_each(|p| p.copy_from_slice(&colour));
-    out
-}
-
-/// By pixel, a bit for each layer that covers it. Beyond the islands the
+/// By pixel, whether each layer covers it, as a bit. Beyond the islands the
 /// nearest pixel counts, as far as `padding`.
-fn cover(scene: &Scene, tile: u32, size: u32, padding: u32, layers: &[Layer<'_>]) -> Vec<u32> {
+pub(crate) fn cover(
+    scene: &Scene,
+    tile: u32,
+    size: u32,
+    padding: u32,
+    layers: &[Layer<'_>],
+) -> Vec<u32> {
     const FREE: u32 = u32::MAX;
     let side = size as usize;
     let mut out = vec![FREE; side * side];
@@ -265,94 +264,4 @@ fn cover(scene: &Scene, tile: u32, size: u32, padding: u32, layers: &[Layer<'_>]
         .filter(|v| **v == FREE)
         .for_each(|v| *v = 1);
     out
-}
-
-/// The triangles of `part` that hang together with `first` on its map.
-pub fn island(part: &peltit_mesh::Part, first: u32) -> Vec<bool> {
-    let mut out = vec![false; part.triangles.len()];
-    if part.uvs.len() != out.len() || first as usize >= out.len() {
-        return out;
-    }
-    let side = |t: usize, k: usize| {
-        let (points, uv) = (part.triangles[t], part.uvs[t]);
-        let end = |k: usize| (points[k], uv[k].to_array().map(f32::to_bits));
-        let (a, b) = (end(k), end((k + 1) % 3));
-        if a <= b { (a, b) } else { (b, a) }
-    };
-    let mut beside: std::collections::HashMap<_, Vec<usize>> = Default::default();
-    for t in 0..out.len() {
-        for k in 0..3 {
-            beside.entry(side(t, k)).or_default().push(t);
-        }
-    }
-    let mut left = vec![first as usize];
-    out[first as usize] = true;
-    while let Some(t) = left.pop() {
-        for k in 0..3 {
-            for &other in beside.get(&side(t, k)).into_iter().flatten() {
-                if !std::mem::replace(&mut out[other], true) {
-                    left.push(other);
-                }
-            }
-        }
-    }
-    out
-}
-
-/// All channels of tile `tile` as squares of `size` pixels, with green up in
-/// the normals. `engine` has the baked maps of this tile, `has` tells which.
-pub fn wear(
-    engine: &mut Engine,
-    layers: &[Layer<'_>],
-    scene: &Scene,
-    (tile, size, padding): (u32, u32, u32),
-    has: &dyn Fn(Baked) -> bool,
-    go_on: &dyn Fn() -> bool,
-) -> Result<Maps, Trouble> {
-    // What lies under a material that covers all is not seen.
-    let first = layers.iter().rposition(|l| l.on.is_none()).unwrap_or(0);
-    let bare = Graph::default();
-    let none = BTreeMap::new();
-    let ground = Layer {
-        adjust: &none,
-        graph: &bare,
-        times: [1, 1],
-        offset: [0.0; 2],
-        on: None,
-    };
-    let seen = &layers[first.min(layers.len())..];
-    let needs_ground = seen.first().is_none_or(|l| l.on.is_some());
-    let mut out: BTreeMap<Channel, Arc<Image>> = BTreeMap::new();
-    let mask = seen.iter().any(|l| l.on.is_some());
-    let mask = mask.then(|| cover(scene, tile, size, padding, seen));
-    let ground = needs_ground.then_some((first, None, &ground));
-    let all = seen
-        .iter()
-        .enumerate()
-        .map(|(i, l)| (first + i, Some(i), l));
-    for (number, bit, layer) in ground.into_iter().chain(all) {
-        let maps = engine.maps(&finished(layer, has), size, go_on);
-        let mut maps = maps.map_err(|failure| Trouble {
-            layer: number,
-            failure,
-        })?;
-        for channel in Channel::ALL {
-            let own = maps.remove(&channel);
-            let own = own.unwrap_or_else(|| Arc::new(plain(channel, size)));
-            let bit = bit.filter(|_| layer.on.is_some());
-            let (Some(bit), Some(mask), Some(below)) = (bit, &mask, out.get_mut(&channel)) else {
-                out.insert(channel, own);
-                continue;
-            };
-            let n = usize::from(own.channels).max(1);
-            let below = Arc::make_mut(below);
-            let pixels = below.data.par_chunks_mut(n).zip(own.data.par_chunks(n));
-            pixels.zip(mask).for_each(|((to, from), bits)| {
-                if bits >> bit & 1 == 1 {
-                    to.copy_from_slice(from);
-                }
-            });
-        }
-    }
-    Ok(out)
 }

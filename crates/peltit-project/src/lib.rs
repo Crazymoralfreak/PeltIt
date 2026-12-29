@@ -21,7 +21,7 @@ use std::path::PathBuf;
 use peltit_bake::Settings as Bake;
 use peltit_engines::Preset;
 use peltit_graph::{Channel, Graph};
-use peltit_material::{Adjust, Scheme};
+use peltit_material::{Adjust, Look, Scheme};
 use peltit_mesh::{Frame, Repair};
 use peltit_uv::Settings;
 use serde::{Deserialize, Serialize};
@@ -34,7 +34,7 @@ pub use recipe::{RECIPE, Recipe};
 
 /// The version of the file. It grows when an older PeltIt could not read
 /// the file rightly.
-pub const FORMAT: u32 = 5;
+pub const FORMAT: u32 = 6;
 pub const EXTENSION: &str = "peltit";
 
 /// What a model is for.
@@ -192,6 +192,16 @@ pub struct Worn {
     pub adjust: BTreeMap<Channel, Adjust>,
     #[serde(default)]
     pub hidden: bool,
+    /// How it lies over those below it, and what is painted.
+    #[serde(default, skip_serializing_if = "is_usual")]
+    pub look: Look,
+    /// Layers in a row with the same name here are shown as one.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub group: String,
+}
+
+fn is_usual(look: &Look) -> bool {
+    *look == Look::default()
 }
 
 /// How the textures of the materials are written.
@@ -231,12 +241,24 @@ impl Worn {
             offset: [0.0; 2],
             adjust: BTreeMap::new(),
             hidden: false,
+            look: Look::default(),
+            group: String::new(),
+        }
+    }
+
+    /// An empty layer for the brush: of colours, or of a material.
+    pub fn painted(name: String, graph: Option<Graph>) -> Self {
+        let look = Look::painted(graph.is_none());
+        Self {
+            look,
+            ..Self::new(name, graph.unwrap_or_default(), Area::All)
         }
     }
 
     fn check(&self) -> Result<(), String> {
         let adjust = self.adjust.values().all(Adjust::is_sound);
-        let times = adjust && self.times.iter().all(|t| (1..=512).contains(t));
+        let times =
+            adjust && self.look.is_sound() && self.times.iter().all(|t| (1..=512).contains(t));
         if !times || !self.offset.iter().all(|o| (0.0..=1.0).contains(o)) {
             return Err(format!("the material {} has senseless numbers", self.name));
         }

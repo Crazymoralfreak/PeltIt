@@ -19,7 +19,7 @@ use peltit_ui_kit::{Icon, Palette};
 use crate::asset::Asset;
 use crate::bake::Shown;
 use crate::unwrap::{Place, Unwrapped, Uv};
-use crate::{brush, maps_view};
+use crate::{brush, maps_view, paint, paint_panel};
 
 struct Gpu {
     viewport: Viewport,
@@ -28,8 +28,8 @@ struct Gpu {
     marked: Option<(u64, Fault)>,
     /// The seams and the edge under the pointer on the card.
     lines: Option<Drawn>,
-    /// The map on the card.
-    skin: Option<Arc<Skin>>,
+    /// The number of the map on the card.
+    skin: Option<u64>,
     texture: Option<egui::TextureId>,
     /// The model does not fit into one buffer of the card.
     too_large: bool,
@@ -140,11 +140,18 @@ impl View3d {
             gpu.lines = None;
         }
         // The old map stays until the new one is ready.
-        if let Some(skin) = asset.skin
-            && !gpu.skin.as_ref().is_some_and(|s| Arc::ptr_eq(s, skin))
-        {
-            gpu.viewport.set_skin(device, queue, Some(skin));
-            gpu.skin = Some(Arc::clone(skin));
+        if let Some(skin) = asset.skin {
+            if gpu.skin != Some(skin.number()) {
+                gpu.viewport.set_skin(device, queue, Some(skin));
+                gpu.skin = Some(skin.number());
+            } else if !asset.fresh.is_empty() {
+                let layers = peltit_render::LAYERS as u32;
+                let fresh = asset.fresh.iter();
+                let places =
+                    fresh.flat_map(|(t, r)| (0..layers).map(move |l| (t * layers + l, *r)));
+                let places: Vec<_> = places.collect();
+                gpu.viewport.patch_skin(queue, skin, &places);
+            }
         } else if asset.skin.is_none() && gpu.skin.take().is_some() {
             gpu.viewport.set_skin(device, queue, None);
         }
@@ -347,6 +354,8 @@ struct AssetView<'a> {
     /// While the seams are shown and edited.
     cutting: Option<&'a Uv>,
     skin: Option<&'a Arc<Skin>>,
+    /// What the brush has changed of it.
+    fresh: &'a [(u32, [u32; 4])],
     /// There are maps to put on it.
     baked: bool,
     /// There are materials on it.
@@ -364,6 +373,11 @@ impl<'a> AssetView<'a> {
             } else {
                 let picture = asset.bake.picture.as_ref().filter(|_| baked);
                 picture.map(|p| &p.skin)
+            },
+            fresh: if asset.view.shading == Shading::Material {
+                &asset.dress.fresh
+            } else {
+                &[]
             },
             baked,
             worn: asset.shown == Slot::Low && !asset.worn().is_empty(),
@@ -445,7 +459,7 @@ fn map_tools(ui: &mut Ui, asset: &Asset, shading: Shading, tr: &Localizer) -> Op
     }
     if asset.bake.level == 0 {
         let on = asset.bake.brush.is_some();
-        let button = controls::icon_button(ui, Icon::BRUSH, &tr.tr("view-brush"), on);
+        let button = controls::icon_button(ui, Icon::CAGE, &tr.tr("view-brush"), on);
         crate::tour::mark(&button, crate::tour::Target::Brush);
         if button.clicked() {
             out = Some(MapTool::Brush);
@@ -495,7 +509,8 @@ pub fn show(ui: &mut Ui, asset: &mut Asset, tr: &Localizer) {
         view.fit = false;
     }
     let brushing = asset.bake.brush.is_some() && asset.bake.level == 0 && model.baked;
-    let cutting = layered && asset.uv.cutting && !brushing;
+    let painting = asset.paint.on && asset.shown == Slot::Low && asset.can_paint();
+    let cutting = layered && asset.uv.cutting && !brushing && !painting;
     let mut under = None;
     let pointer = if brushing && !ui.input(|i| i.modifiers.alt) {
         response.interact_pointer_pos().or(response.hover_pos())
@@ -504,7 +519,7 @@ pub fn show(ui: &mut Ui, asset: &mut Asset, tr: &Localizer) {
     } else {
         response
             .interact_pointer_pos()
-            .filter(|_| response.clicked())
+            .filter(|_| response.clicked() && !painting)
     };
     if let (Some(at), Some(m)) = (pointer, model.model) {
         let at = at - rect.center();
@@ -518,7 +533,7 @@ pub fn show(ui: &mut Ui, asset: &mut Asset, tr: &Localizer) {
             let at = (from + along * h.distance).as_vec3();
             (h.part, h.triangle, at)
         });
-        if response.clicked() && !brushing {
+        if response.clicked() && !brushing && !painting {
             view.picked = hit.and_then(|hit| {
                 let part = m.scene.parts.get(hit.part)?;
                 Some(Picked {
@@ -544,8 +559,23 @@ pub fn show(ui: &mut Ui, asset: &mut Asset, tr: &Localizer) {
     if brushing {
         brush::work(ui, &response, asset, under);
     }
+    if painting {
+        crate::tour::mark(&response, crate::tour::Target::PaintBrush);
+        let sight = paint::Sight {
+            camera: &view.camera,
+            rect,
+        };
+        paint::work(ui, &response, asset, &sight);
+    }
     let model = AssetView::new(asset, cutting);
     view.paint(ui, rect, &model, &p);
+    if painting {
+        let sight = paint::Sight {
+            camera: &view.camera,
+            rect,
+        };
+        paint::draw(ui, &response, asset, &sight, &p);
+    }
     view.split_line(ui, rect, tr);
     if brushing {
         let at = response.interact_pointer_pos().or(response.hover_pos());
@@ -555,6 +585,7 @@ pub fn show(ui: &mut Ui, asset: &mut Asset, tr: &Localizer) {
 
     let mut switch = false;
     let mut maps = None;
+    let mut paint_switch = false;
     let bar = Rect::from_min_size(rect.min + vec2(10.0, 10.0), vec2(rect.width() - 20.0, 32.0));
     ui.scope_builder(egui::UiBuilder::new().max_rect(bar), |ui| {
         ui.horizontal(|ui| {
@@ -563,6 +594,12 @@ pub fn show(ui: &mut Ui, asset: &mut Asset, tr: &Localizer) {
                 let seams = controls::icon_button(ui, Icon::SEAM, &tr.tr("view-seams"), cutting);
                 crate::tour::mark(&seams, crate::tour::Target::Seams);
                 switch = seams.clicked();
+            }
+            if asset.shown == Slot::Low && asset.can_paint() {
+                let on = asset.paint.on;
+                let button = controls::icon_button(ui, Icon::BRUSH, &tr.tr("paint-start"), on);
+                crate::tour::mark(&button, crate::tour::Target::PaintSwitch);
+                paint_switch = button.clicked();
             }
             if view.shading == Shading::Material {
                 view.light(ui, tr);
@@ -583,6 +620,7 @@ pub fn show(ui: &mut Ui, asset: &mut Asset, tr: &Localizer) {
             }
         }
         Some(MapTool::Brush) if asset.bake.brush.take().is_none() => {
+            asset.paint.on = false;
             asset.bake.brush = Some(brush::Brush::default());
             asset.uv.cutting = false;
             asset.bake.shown = Shown::Heat;
@@ -598,11 +636,41 @@ pub fn show(ui: &mut Ui, asset: &mut Asset, tr: &Localizer) {
             ui.horizontal(|ui| brush::tools(ui, asset, tr));
         });
     }
+    if painting {
+        let at = rect.min + vec2(10.0, 50.0);
+        let bar = Rect::from_min_size(at, vec2(rect.width() - 20.0, 36.0));
+        let strip = ui.scope_builder(egui::UiBuilder::new().max_rect(bar), |ui| {
+            egui::Frame::new()
+                .fill(p.surface_raised)
+                .corner_radius(peltit_ui_kit::RADIUS)
+                .inner_margin(egui::Margin::symmetric(8, 4))
+                .show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| paint_panel::strip(ui, asset, tr))
+                })
+                .response
+                .rect
+        });
+        let at = egui::pos2(rect.left() + 10.0, strip.inner.bottom() + 8.0);
+        let bar = Rect::from_min_size(at, vec2(52.0, (rect.bottom() - 50.0 - at.y).max(44.0)));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(bar), |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("tools")
+                .show(ui, |ui| {
+                    egui::Frame::new()
+                        .fill(p.surface_raised)
+                        .corner_radius(peltit_ui_kit::RADIUS)
+                        .inner_margin(4)
+                        .show(ui, |ui| paint::tools(ui, asset, tr));
+                });
+        });
+    }
     let too_large = view.gpu.as_ref().is_some_and(|g| g.too_large);
     let line = if too_large {
         Some(tr.tr("view-too-large"))
     } else if brushing {
         Some(tr.tr("brush-hint"))
+    } else if painting {
+        Some(paint::hint(asset, tr))
     } else if cutting {
         Some(tr.tr("view-seams-hint"))
     } else {
@@ -634,8 +702,17 @@ pub fn show(ui: &mut Ui, asset: &mut Asset, tr: &Localizer) {
         ui.ctx().request_repaint();
     }
     asset.view = view;
+    asset.dress.fresh.clear();
+    if paint_switch {
+        if asset.paint.on {
+            asset.stop_painting();
+        } else {
+            asset.start_painting();
+        }
+    }
     if switch {
         asset.uv.cutting = !asset.uv.cutting;
+        asset.paint.on = false;
         asset.uv.hover = None;
     }
 }

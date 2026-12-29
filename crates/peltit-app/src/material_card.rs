@@ -155,6 +155,15 @@ fn body(ui: &mut Ui, asset: &mut Asset, tr: &Localizer) {
     textures(ui, asset, tr);
 }
 
+/// The name of a layer, also of one that has got none yet.
+pub fn layer_name(layer: &Worn, tr: &Localizer) -> String {
+    match (layer.name.is_empty(), layer.look.ink) {
+        (false, _) => layer.name.clone(),
+        (true, true) => tr.tr("paint-layer-ink"),
+        (true, false) => tr.tr("sample-rust"),
+    }
+}
+
 fn list(
     ui: &mut Ui,
     asset: &mut Asset,
@@ -176,7 +185,7 @@ fn list(
         ui.push_id(i, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
-                let name = layers[i].name.clone();
+                let name = layer_name(&layers[i], tr);
                 let width = (ui.available_width() - 112.0).max(80.0);
                 if controls::entry(ui, &name, &detail, on, width).clicked() {
                     asset.dress.picked = i;
@@ -256,15 +265,20 @@ fn layer_settings(
             slider(ui, name, &mut layer.offset[i], 0.0..=1.0);
         }
     });
-    for channel in Channel::ALL {
-        fold(ui, &channel_name(channel, tr), |ui| {
-            channel_settings(ui, asset, layer, channel, tr);
-        });
-    }
+    channels(ui, asset, layer, tr);
     let keep = Button::new(tr.tr("material-keep")).icon(Icon::SPHERE);
     if ui.add(keep).clicked() {
         let draft = peltit_material::Draft::from_graph(&layer.name, &layer.graph);
         asset.dress.keep = Some(draft);
+    }
+}
+
+/// What each channel of the material holds.
+pub fn channels(ui: &mut Ui, asset: &mut Asset, layer: &mut Worn, tr: &Localizer) {
+    for channel in Channel::ALL {
+        fold(ui, &channel_name(channel, tr), |ui| {
+            channel_settings(ui, asset, layer, channel, tr);
+        });
     }
 }
 

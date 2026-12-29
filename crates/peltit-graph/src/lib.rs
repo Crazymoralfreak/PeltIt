@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-pub use eval::{Engine, Failure, Maps};
+pub use eval::{Engine, Failure, Maps, Wrap};
 pub use op::{Baked, Channel, ImageKind, Kind, Mode, Noise, Op, Pattern, Socket, Wear};
 
 /// More nodes than anyone lays by hand; a file may say anything.

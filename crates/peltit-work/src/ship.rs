@@ -380,7 +380,7 @@ impl Writer<'_> {
                         Fault::Internal
                     })
                 };
-                let done = count(order, &ready.scene, bake, &mut shop, go_on, &mut take);
+                let done = count(order, &ready.scene, bake, &mut shop, go_on, None, &mut take);
                 match (done, reason) {
                     _ if !go_on() => return stopped(),
                     (_, Some(reason)) => return Err(reason),

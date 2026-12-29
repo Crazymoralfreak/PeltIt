@@ -15,6 +15,7 @@ mod assistant;
 mod export;
 mod materials;
 mod networks;
+mod painting;
 
 /// The whole window without a real one. Nothing is read from or written to
 /// the settings of the computer the tests run on.
@@ -1025,7 +1026,7 @@ fn window_in(dir: &std::path::Path) -> Harness<'static, PeltItApp> {
 fn until(w: &mut Harness<'_, PeltItApp>, done: impl Fn(&PeltItApp) -> bool) {
     let start = std::time::Instant::now();
     while !done(w.state()) {
-        assert!(start.elapsed().as_secs() < 60, "it never happened");
+        assert!(start.elapsed().as_secs() < 30, "it never happened");
         std::thread::sleep(std::time::Duration::from_millis(5));
         w.step();
     }

@@ -57,4 +57,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), ver
 - The assistant: answers about the project and the report, builds and runs a pipeline. It works with Ollama, LM Studio or any server that speaks the OpenAI protocol. Changes of the project are shown before they are made, and the user opens folders and risky actions to it.
 - MCP: other programs work with PeltIt through `peltit mcp`, and the assistant uses servers of others with a permission for each tool.
 - A guided tour of the assistant, and help articles on it and on the networks.
+- Painting on the model: layers with masks, groups and blending modes; brush, eraser, fill, stamp, particles, drips and a curve whose points move after painting; symmetry and pen pressure. The strokes go over UV seams and tiles.
+- A brush that paints with a material: all channels in one stroke, laid along the UV, from three sides or from the camera. The material and its scale change after painting, and a new UV or a changed unit keeps the painting.
+- A brush editor and brush sets in `.peltbrush` files; pictures become shapes of brushes.
+- A guided tour and a help article on painting.
 - Installers, portable archives, SBOM and `latest.json` are built by the release workflow.

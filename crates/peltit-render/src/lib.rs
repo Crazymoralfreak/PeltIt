@@ -11,4 +11,4 @@ mod viewport;
 pub use camera::{Camera, StandardView};
 pub use light::Place;
 pub use surface::{Hit, Surface, pick};
-pub use viewport::{Coat, LAYERS, Line, Look, Shading, Skin, View, Viewport};
+pub use viewport::{Block, Coat, LAYERS, Line, Look, Shading, Skin, View, Viewport};

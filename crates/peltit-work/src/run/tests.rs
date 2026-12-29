@@ -486,3 +486,72 @@ fn a_node_that_lies_aside_is_left_out() {
     assert_eq!(outcome, Outcome::Failed);
     assert!(told.contains(&(0, maps, State::Failed(Fault::Open))));
 }
+
+/// What the brush has left is written, on the first UV and on another one.
+#[test]
+fn what_is_painted_is_exported_on_any_uv() {
+    use peltit_paint::{Brush, Ink, Mark, Marks, Point, What};
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = chain(dir.path());
+    let ink = Ink {
+        color: Some([1.0, 0.0, 0.0]),
+        ..Ink::default()
+    };
+    // Around the top of the ball, over all seams that are there.
+    let ring = (0..=80).map(|i| {
+        let (z, x) = (i as f32 / 80.0 * std::f32::consts::TAU).sin_cos();
+        let normal = glam::Vec3::new(x * 0.6, 0.8, z * 0.6);
+        Point::new(normal, normal)
+    });
+    let mark = Mark {
+        what: What::Stroke {
+            brush: Brush {
+                radius: 0.2,
+                ..Brush::default()
+            },
+            paths: vec![ring.collect()],
+            up: glam::Vec3::Y,
+            curve: None,
+        },
+        erase: false,
+        ink,
+        seed: 0,
+    };
+    let mut layer = Worn::painted("a".to_owned(), None);
+    layer.look.marks = Marks::default().with(mark);
+    p.set_materials(vec![layer]);
+    let mut shares = Vec::new();
+    for cut in [
+        peltit_uv::Cut::Auto {
+            few: false,
+            sharp: true,
+        },
+        peltit_uv::Cut::Auto {
+            few: true,
+            sharp: false,
+        },
+    ] {
+        let mut uv = p.uv().unwrap().clone();
+        uv.cut = cut;
+        p.set_uv(Some(uv));
+        let out = dir.path().join(format!("out{}", shares.len()));
+        p.set_export(Some(Export {
+            folder: Some(out.clone()),
+            ..Export::default()
+        }));
+        let (outcome, told) = go(&mut Runner::default(), &p, &[], &Options::default());
+        assert_eq!(outcome, Outcome::Done, "{told:?}");
+        let textures = out.join("Textures");
+        let file = std::fs::read_dir(&textures).unwrap().find_map(|f| {
+            let path = f.unwrap().path();
+            let name = path.file_name()?.to_string_lossy().into_owned();
+            name.contains("_D.").then_some(path)
+        });
+        let image = peltit_texture::Image::read(&file.unwrap()).unwrap();
+        let n = usize::from(image.channels);
+        let red = |p: &&[u16]| p[0] > 60000 && p[1] < 6000;
+        let count = image.data.chunks(n).filter(red).count();
+        shares.push(count as f32 / (image.width * image.height) as f32);
+    }
+    assert!(shares.iter().all(|s| (0.02..0.6).contains(s)), "{shares:?}");
+}

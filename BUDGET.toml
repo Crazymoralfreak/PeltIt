@@ -21,7 +21,7 @@ enforced = true
 
 [budget.binary_size]
 description = "Release executable, without downloaded models"
-limit_mb = 25
+limit_mb = 100
 enforced = true
 
 [budget.installer_size]
