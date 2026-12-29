@@ -42,6 +42,9 @@ exceptions = [
   { crate = "epaint_default_fonts", allow = ["OFL-1.1", "Ubuntu-font-1.0"] },
   # Mozilla root certificates for HTTPS of the update check; permissive data licence.
   { crate = "webpki-roots", allow = ["CDLA-Permissive-2.0"] },
+  # Unpacks the archives of ComfyUI. The licence of bzip2 is permissive, in the
+  # manner of BSD: keep the notice and do not claim to have written it.
+  { crate = "libbz2-rs-sys", allow = ["bzip2-1.0.6"] },
 ]
 
 [bans]
