@@ -1,0 +1,17 @@
+[package]
+name = "peltit-redact"
+version.workspace = true
+authors.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+# A megabyte smaller than `regex`. It knows the case of ASCII letters only,
+# so names of people and folders are found by our own code.
+regex-lite = "0.1.9"

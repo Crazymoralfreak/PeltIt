@@ -1,0 +1,30 @@
+[package]
+name = "peltit-project"
+description = "The PeltIt project: the graph of an asset, its file and its history"
+version.workspace = true
+authors.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+peltit-bake = { path = "../peltit-bake" }
+peltit-engines = { path = "../peltit-engines" }
+peltit-graph = { path = "../peltit-graph" }
+peltit-material = { path = "../peltit-material" }
+peltit-mesh = { path = "../peltit-mesh" }
+peltit-paint = { path = "../peltit-paint" }
+peltit-uv = { path = "../peltit-uv" }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+zip = { version = "9.10.1", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+glam = "0.34.4"
+tempfile = "3.27.0"

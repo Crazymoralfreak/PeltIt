@@ -1,0 +1,33 @@
+name = "Unity HDRP"
+engine = "unity_hdrp"
+mesh = "obj"
+
+[folders]
+textures = "Textures"
+meshes = "Models"
+materials = "Materials"
+
+[names]
+texture = "{name}_{map}{tile}"
+mesh = "{name}{lod}"
+material = "{name}"
+
+[[textures]]
+end = "BaseMap"
+map = "base_color"
+
+[[textures]]
+end = "Normal"
+map = "normal"
+
+[[textures]]
+end = "MaskMap"
+pack = [{ from = "map", channel = "metallic" }, { from = "map", channel = "ao" }, { from = "value", value = 0.0 }, { from = "map", channel = "roughness", invert = true }]
+
+[[textures]]
+end = "Emissive"
+map = "emissive"
+
+[[textures]]
+end = "Height"
+map = "height"

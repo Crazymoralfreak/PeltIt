@@ -1,0 +1,38 @@
+[package]
+name = "peltit-probes"
+description = "Measurements of stage 1; not shipped"
+version.workspace = true
+authors.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+bevy_mikktspace = "1.0.0"
+bytemuck = { version = "1.25.2", features = ["derive"] }
+egui = "0.38.1"
+egui-snarl = "0.14.0"
+glam = "0.34.4"
+mikktspace = { version = "0.3.0", default-features = false, features = ["glam"] }
+obvhs = { version = "0.4.0", features = ["parallel"] }
+png = "0.18.0"
+pollster = "1.0.3"
+memory-stats = "1.2.0"
+rayon = "1.12.0"
+wgpu = "30.0.2"
+mikktspace-sys = "0.1.1"
+peltit-ai = { path = "../crates/peltit-ai" }
+peltit-texture = { path = "../crates/peltit-texture" }
+peltit-graph = { path = "../crates/peltit-graph" }
+peltit-material = { path = "../crates/peltit-material" }
+peltit-paint = { path = "../crates/peltit-paint" }
+peltit-worker = { path = "../crates/peltit-worker" }
+peltit-xatlas = { path = "../crates/peltit-xatlas" }
+peltit-mesh = { path = "../crates/peltit-mesh" }
+peltit-render = { path = "../crates/peltit-render" }
+peltit-ui-kit = { path = "../crates/peltit-ui-kit" }
+peltit-uv = { path = "../crates/peltit-uv" }

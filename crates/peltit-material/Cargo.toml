@@ -1,0 +1,29 @@
+[package]
+name = "peltit-material"
+description = "Materials of PeltIt: a library, and reading those of other programs"
+version.workspace = true
+authors.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+glam = "0.34.4"
+peltit-graph = { path = "../peltit-graph" }
+peltit-mesh = { path = "../peltit-mesh" }
+peltit-paint = { path = "../peltit-paint" }
+peltit-texture = { path = "../peltit-texture" }
+rayon = "1.12.0"
+roxmltree = "0.21.3"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+zip = { version = "9.10.1", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+tempfile = "3"

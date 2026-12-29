@@ -1,0 +1,25 @@
+[package]
+name = "peltit-engines"
+description = "What engines want of an asset: names, files, scripts"
+version.workspace = true
+authors.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+peltit-graph = { path = "../peltit-graph" }
+peltit-material = { path = "../peltit-material" }
+peltit-mesh = { path = "../peltit-mesh" }
+peltit-texture = { path = "../peltit-texture" }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1"
+toml = "1.2.3"
+
+[dev-dependencies]
+tempfile = "3.27.0"

@@ -1,0 +1,27 @@
+[package]
+name = "peltit-secrets"
+version.workspace = true
+authors.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+keyring-core = "1.1.1"
+
+# The stores are named one by one: the `keyring` crate still brings a zbus
+# with RUSTSEC-2026-0724.
+[target.'cfg(target_os = "windows")'.dependencies]
+# Searching the keyring brings a whole pattern engine; nothing here searches.
+windows-native-keyring-store = { version = "1.1.0", default-features = false }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+apple-native-keyring-store = { version = "1.0.3", features = ["keychain"] }
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+zbus-secret-service-keyring-store = { version = "2.0.0", features = ["crypto-rust"] }

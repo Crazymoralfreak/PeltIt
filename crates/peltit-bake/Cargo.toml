@@ -1,0 +1,41 @@
+[package]
+name = "peltit-bake"
+description = "Baking of PeltIt: rays from the Low-Poly to the High-Poly make its maps"
+version.workspace = true
+authors.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+base64 = "0.22"
+bytemuck = { version = "1.25.2", features = ["derive"] }
+glam = { version = "0.34.4", features = ["serde", "bytemuck"] }
+mikktspace = { version = "0.3.0", default-features = false, features = ["glam"] }
+obvhs = { version = "0.4.0", features = ["parallel"] }
+peltit-mesh = { path = "../peltit-mesh" }
+peltit-texture = { path = "../peltit-texture" }
+pollster = "1.0.3"
+rayon = "1.12.0"
+serde = { version = "1.0.230", features = ["derive"] }
+thiserror = "2"
+wgpu = { version = "30.0.2", default-features = false, features = ["std", "parking_lot", "wgsl"] }
+
+# The window draws through the same ones. OpenGL would be 1 MB on Windows,
+# where DirectX 12 is always there, in software too.
+[target.'cfg(windows)'.dependencies]
+wgpu = { version = "30.0.2", default-features = false, features = ["dx12", "vulkan"] }
+
+[target.'cfg(target_vendor = "apple")'.dependencies]
+wgpu = { version = "30.0.2", default-features = false, features = ["metal"] }
+
+[target.'cfg(not(any(windows, target_vendor = "apple")))'.dependencies]
+wgpu = { version = "30.0.2", default-features = false, features = ["gles", "vulkan"] }
+
+[dev-dependencies]
+serde_json = "1"

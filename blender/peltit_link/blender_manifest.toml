@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: Apache-2.0
+schema_version = "1.0.0"
+id = "peltit_link"
+version = "1.0.0"
+name = "PeltIt Link"
+tagline = "Sends models and materials to PeltIt and keeps them up to date"
+maintainer = "PeltIt"
+website = "https://github.com/Crazymoralfreak/PeltIt"
+type = "add-on"
+tags = ["Import-Export", "Bake", "Material"]
+blender_version_min = "4.2.0"
+license = ["SPDX:Apache-2.0"]
+
+[permissions]
+network = "Talks to PeltIt on this computer only"
+files = "Reads where PeltIt listens; keeps temporary files"

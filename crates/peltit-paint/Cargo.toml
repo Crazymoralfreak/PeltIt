@@ -1,0 +1,27 @@
+[package]
+name = "peltit-paint"
+description = "Painting on models in PeltIt: strokes, brushes, layers of paint and projections"
+version.workspace = true
+authors.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+base64 = "0.23.1"
+bytemuck = { version = "1", features = ["derive"] }
+glam = { version = "0.34.4", features = ["serde"] }
+obvhs = { version = "0.4.0", features = ["parallel"] }
+peltit-mesh = { path = "../peltit-mesh" }
+peltit-texture = { path = "../peltit-texture" }
+rayon = "1.12.0"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3.27.0"

@@ -1,0 +1,21 @@
+[package]
+name = "xtask"
+version.workspace = true
+authors.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+ico = "0.6.0"
+resvg = "0.51.0"
+base64 = "0.23.1"
+minisign = "0.11.0"
+regex = "1.13.2"
+serde_json = "1.0.157"
+toml = "1.2.3"
+zip = { version = "9.10.0", default-features = false, features = ["deflate"] }
