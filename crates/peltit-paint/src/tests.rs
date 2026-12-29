@@ -391,3 +391,196 @@ fn a_set_of_brushes_survives_the_file_and_a_bad_one_is_refused() {
     let press = Press::default();
     assert!((press.of(0.0).0 - 0.1).abs() < 1e-6 && press.of(1.0) == (1.0, 1.0, 0.0));
 }
+
+/// A ball of a metre with a map by its angles.
+fn globe() -> Scene {
+    const N: usize = 48;
+    let mut part = Part::default();
+    for j in 0..=N {
+        for i in 0..=2 * N {
+            let (a, b) = (i as f32 / N as f32, j as f32 / N as f32);
+            let (a, b) = (a * std::f32::consts::PI, b * std::f32::consts::PI);
+            part.points
+                .push(Vec3::new(b.sin() * a.cos(), b.cos(), -b.sin() * a.sin()));
+        }
+    }
+    for j in 0..N {
+        for i in 0..2 * N {
+            let at = |i: usize, j: usize| (j * (2 * N + 1) + i) as u32;
+            let uv = |i: usize, j: usize| {
+                Vec2::new(i as f32 / N as f32 / 2.0, j as f32 / N as f32) * 0.96 + 0.02
+            };
+            for t in [
+                [(i, j), (i, j + 1), (i + 1, j + 1)],
+                [(i, j), (i + 1, j + 1), (i + 1, j)],
+            ] {
+                part.triangles.push(t.map(|(i, j)| at(i, j)));
+                part.uvs.push(t.map(|(i, j)| uv(i, j)));
+                part.normals
+                    .push(t.map(|(i, j)| part.points[at(i, j) as usize]));
+            }
+        }
+    }
+    Scene {
+        parts: vec![part],
+        ..Scene::default()
+    }
+}
+
+fn png(image: &Image) -> Arc<Vec<u8>> {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    image.write_png(file.path(), false).unwrap();
+    Arc::new(std::fs::read(file.path()).unwrap())
+}
+
+/// Takes a picture of colours that hang on the place only.
+fn taken(body: &Body, yaw: f32, pitch: f32, side: usize, of: impl Fn(Vec3) -> [f32; 3]) -> Shot {
+    let eye = Eye::around(body, yaw, pitch);
+    let view = body.view(&eye, side);
+    let mut image = Image::new(side as u32, side as u32, 3);
+    for (to, spot) in image.data.chunks_mut(3).zip(&view.spots) {
+        let c = spot.map_or([1.0, 0.0, 1.0], |s| of(s.at));
+        to.copy_from_slice(&c.map(peltit_texture::unit));
+    }
+    Shot {
+        eye,
+        trust: 1.0,
+        picture: png(&image),
+    }
+}
+
+fn shade(p: Vec3) -> [f32; 3] {
+    (p * 0.4 + 0.5).to_array()
+}
+
+fn around(body: &Body, side: usize) -> Vec<Shot> {
+    let quarter = std::f32::consts::FRAC_PI_2;
+    let sides = (0..4).map(|i| (i as f32 * quarter, 0.0));
+    let all = sides.chain([(0.0, quarter), (0.0, -quarter)]);
+    all.map(|(yaw, pitch)| taken(body, yaw, pitch, side, shade))
+        .collect()
+}
+
+fn shots(list: Vec<Shot>, fill: bool) -> Marks {
+    Marks::default().with(Mark {
+        what: What::Shots(Shots {
+            list,
+            fill,
+            doubt: false,
+        }),
+        erase: false,
+        ink: Ink::default(),
+        seed: 0,
+    })
+}
+
+#[test]
+fn pictures_from_all_sides_come_back_to_their_places() {
+    let body = Arc::new(Body::new(&globe()));
+    let list = around(&body, 512);
+    let cast = Cast::new(&body, &list, false);
+    let (unseen, apart) = cast.doubts(&body);
+    assert!(unseen < 0.001 && apart < 0.001, "{unseen} {apart}");
+    let frame = Arc::new(Frame::new(Arc::clone(&body), 0, 512, 4));
+    let mut easel = Easel::new(Arc::clone(&frame), true);
+    let marks = shots(list, false);
+    assert!(marks.is_sound());
+    easel.go_to(&marks, &|| true).unwrap();
+    let places = frame.places(&[]);
+    let (mut worst, mut count) = (0.0f32, 0);
+    for y in 16..496 {
+        for x in 12..500 {
+            let p = Vec3::from(places.at[y * 512 + x]);
+            let pixel = easel.now().at(x, y).unwrap();
+            assert_eq!(pixel[3], u16::MAX, "{x} {y}");
+            for (v, wanted) in pixel.iter().zip(shade(p)) {
+                worst = worst.max((f32::from(*v) / 65535.0 - wanted).abs());
+            }
+            count += 1;
+        }
+    }
+    assert!(worst < 0.02 && count > 200_000, "{worst} of {count}");
+    // The brush goes over it, the eraser through it, and back.
+    let mut wiped = stroke(vec![vec![Point::new(Vec3::X, Vec3::X)]]);
+    wiped.erase = true;
+    let with = marks.with(wiped);
+    let changed = easel.go_to(&with, &|| true).unwrap();
+    assert!(!changed.is_empty() && changed.len() < 30);
+    assert_eq!(easel.go_to(&marks, &|| true).unwrap(), changed);
+}
+
+#[test]
+fn what_no_picture_shows_is_filled_or_left_and_told() {
+    let body = Arc::new(Body::new(&globe()));
+    let front = taken(&body, 0.0, 0.0, 256, |_| [0.8, 0.2, 0.1]);
+    let cast = Cast::new(&body, std::slice::from_ref(&front), false);
+    let (unseen, apart) = cast.doubts(&body);
+    assert!((0.5..0.75).contains(&unseen), "{unseen}");
+    assert_eq!(apart, 0.0);
+    assert_eq!(cast.at(-Vec3::X, -Vec3::X).seen, 0.0);
+    let filled = Cast::new(&body, std::slice::from_ref(&front), true);
+    let told = filled.at(-Vec3::X, -Vec3::X);
+    assert!((told.color[0] - 0.8).abs() < 0.03, "{told:?}");
+    // Another one from the same place says something else.
+    let mut other = taken(&body, 0.3, 0.0, 256, |_| [0.1, 0.2, 0.8]);
+    other.trust = 0.9;
+    let cast = Cast::new(&body, &[front, other], false);
+    assert!(cast.doubts(&body).1 > 0.15);
+}
+
+#[test]
+fn a_picture_does_not_go_through_what_stands_before() {
+    let body = Arc::new(Body::new(&boards()));
+    // From the front the third board is behind the first, and looks away.
+    let front = taken(&body, -std::f32::consts::FRAC_PI_2, 0.0, 256, |p| {
+        [if p.z < -0.005 { 1.0 } else { 0.0 }, 1.0, 0.0]
+    });
+    let cast = Cast::new(&body, &[front], false);
+    let (p, back) = (Vec3::new(0.5, 0.5, 0.0), Vec3::new(0.5, 0.5, -0.01));
+    assert!(cast.at(p, Vec3::Z).seen > 0.8);
+    assert_eq!(cast.at(back, Vec3::NEG_Z).seen, 0.0);
+    assert_eq!(cast.at(back, Vec3::Z).seen, 0.0);
+}
+
+#[test]
+fn pictures_are_kept_and_move_with_the_model() {
+    let body = Arc::new(Body::new(&globe()));
+    let marks = shots(vec![taken(&body, 0.4, 0.2, 128, shade)], true);
+    let text = serde_json::to_string(&marks).unwrap();
+    let back: Marks = serde_json::from_str(&text).unwrap();
+    assert_eq!(back, marks);
+    // Turned upright and as large again, it says the same of the same place.
+    let turn = |v: Vec3| Vec3::new(v.x, -v.z, v.y);
+    let mut scene = globe();
+    let part = &mut scene.parts[0];
+    part.points.iter_mut().for_each(|p| *p = turn(*p) * 2.0);
+    part.normals
+        .iter_mut()
+        .flatten()
+        .for_each(|n| *n = turn(*n));
+    let moved = marks.moved(&turn, 2.0);
+    let list = |m: &Marks| match &m.0[0].what {
+        What::Shots(s) => s.list.clone(),
+        _ => unreachable!(),
+    };
+    let there = Cast::new(&Body::new(&scene), &list(&moved), false);
+    let here = Cast::new(&body, &list(&marks), false);
+    let p = Vec3::new(0.8, 0.1, -0.4).normalize();
+    let (a, b) = (here.at(p, p), there.at(turn(p) * 2.0, turn(p)));
+    assert!(a.seen > 0.5 && (a.seen - b.seen).abs() < 0.02);
+    assert!(Vec3::from(a.color).distance(Vec3::from(b.color)) < 0.01);
+}
+
+#[test]
+#[ignore = "a measurement"]
+fn pictures_at_4k() {
+    let body = Arc::new(Body::new(&globe()));
+    let start = std::time::Instant::now();
+    let list = around(&body, 1024);
+    println!("views {:?}", start.elapsed());
+    let frame = Arc::new(Frame::new(Arc::clone(&body), 0, 4096, 16));
+    let mut easel = Easel::new(frame, true);
+    let start = std::time::Instant::now();
+    easel.go_to(&shots(list, true), &|| true).unwrap();
+    println!("4K {:?}", start.elapsed());
+}

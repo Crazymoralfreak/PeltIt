@@ -16,6 +16,7 @@ use peltit_ui_kit::{Icon, RADIUS};
 
 use crate::asset::Asset;
 use crate::brushes::Brushes;
+use crate::describe_card::Describe;
 use crate::dress::{fault_text, tidy};
 use crate::material_card::{channel_name, channels, layer_name};
 use crate::paint::{INKS, Painting, Splash, Tool};
@@ -79,7 +80,7 @@ pub fn show(
     ui: &mut Ui,
     asset: &mut Asset,
     shelf: &mut Shelf,
-    brushes: &mut Brushes,
+    (brushes, describe): (&mut Brushes, &mut Describe),
     tr: &Localizer,
 ) {
     let area = ui.available_rect_before_wrap();
@@ -112,6 +113,7 @@ pub fn show(
                         asset.edit_worn(ui, layers);
                     }
                     if asset.paint.on {
+                        describe.show(ui, asset, tr);
                         painting(ui, asset, shelf, brushes, tr);
                     }
                 }
@@ -477,6 +479,7 @@ fn strokes(
             .0
             .iter()
             .any(|m| matches!(m.what, What::Fill { .. }) && !m.erase);
+    let pictures = marks.0.iter().any(|m| matches!(m.what, What::Shots(_)));
     let ground = match mask {
         Some(_) if full => light,
         Some(_) => dark,
@@ -489,6 +492,9 @@ fn strokes(
         Stroke::new(1.0, p.divider()),
         StrokeKind::Outside,
     );
+    if pictures {
+        Icon::WAND.paint(painter, at.shrink(6.0), p.text_muted);
+    }
     if mask.is_some_and(|m| m.smart.is_some()) {
         Icon::CURVE.paint(painter, at.shrink(6.0), if full { dark } else { light });
     }

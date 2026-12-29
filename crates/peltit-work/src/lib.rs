@@ -4,6 +4,7 @@
 //! command line and the pipeline call the same code.
 
 pub mod bake;
+pub mod describe;
 pub mod dress;
 pub mod enlarge;
 pub mod files;

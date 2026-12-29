@@ -6,6 +6,7 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 
 use peltit_update::ureq;
@@ -17,6 +18,8 @@ use crate::catalog::{self, Fetch, Hash, Item, Take};
 const MARK: &str = "installed";
 /// The most that one archive may unpack to.
 const MOST: u64 = 1 << 30;
+/// The same for a whole program.
+const MOST_SEVEN: u64 = 24 << 30;
 
 /// Hears how much is done; false stops the work.
 pub type Heard<'a> = &'a mut dyn FnMut(u64) -> bool;
@@ -139,7 +142,53 @@ fn put(from: &mut dyn Read, to: &Path, room: &mut u64) -> Result<(), Fault> {
     file.sync_all().map_err(disk)
 }
 
-fn unpack(fetch: &Fetch, part: &Path, folder: &Path) -> Result<(), Fault> {
+/// Takes all out of a `.7z`. `go_on` is asked between the pieces.
+fn unpack_seven(part: &Path, folder: &Path, go_on: &mut dyn FnMut() -> bool) -> Result<(), Fault> {
+    use sevenz_rust2::ExtractLimits;
+    // The library has its own kind of errors; what really happened is here.
+    let mut fault = None;
+    let limits = ExtractLimits::new().max_total_size(MOST_SEVEN);
+    let open = File::open(part).map(BufReader::new).map_err(disk)?;
+    let mut buffer = vec![0u8; 1 << 18];
+    let done = sevenz_rust2::decompress_with_extract_fn_and_limits(
+        open,
+        folder,
+        limits,
+        |entry, data, to| {
+            if entry.is_directory() {
+                fs::create_dir_all(to)?;
+                return Ok(true);
+            }
+            if let Some(above) = to.parent() {
+                fs::create_dir_all(above)?;
+            }
+            let mut file = File::create(to)?;
+            loop {
+                if !go_on() {
+                    fault = Some(Fault::Cancelled);
+                    return Err(std::io::Error::other("cancelled").into());
+                }
+                match data.read(&mut buffer)? {
+                    0 => return Ok(true),
+                    n => {
+                        if let Err(e) = file.write_all(&buffer[..n]) {
+                            fault = Some(disk(e));
+                            return Err(std::io::Error::other("the disk").into());
+                        }
+                    }
+                }
+            }
+        },
+    );
+    done.map_err(|_| fault.unwrap_or(Fault::Damaged))
+}
+
+fn unpack(
+    fetch: &Fetch,
+    part: &Path,
+    folder: &Path,
+    go_on: &mut dyn FnMut() -> bool,
+) -> Result<(), Fault> {
     let mut room = MOST;
     let open = || File::open(part).map(BufReader::new).map_err(disk);
     match fetch.take {
@@ -158,6 +207,7 @@ fn unpack(fetch: &Fetch, part: &Path, folder: &Path) -> Result<(), Fault> {
                 return Err(Fault::Damaged);
             }
         }
+        Take::Seven => unpack_seven(part, folder, go_on)?,
         Take::Zip(files) => {
             let mut zip = zip::ZipArchive::new(open()?).map_err(|_| Fault::Damaged)?;
             for (inside, name) in files {
@@ -208,33 +258,82 @@ fn link_to(_: Option<&Path>, _: &Path) -> Result<(), Fault> {
     Ok(())
 }
 
-/// The folder with everything that was downloaded.
+/// The folders with everything that was downloaded. Copies are of one.
 #[derive(Clone, Debug)]
 pub struct Store {
+    /// Of PeltIt.
     root: PathBuf,
+    /// The one that the user has chosen for what is downloaded from now on.
+    chosen: Arc<RwLock<Option<PathBuf>>>,
 }
 
 impl Store {
     pub fn new(root: PathBuf) -> Self {
-        Self { root }
+        Self {
+            root,
+            chosen: Arc::default(),
+        }
     }
 
+    /// The folder of PeltIt, whatever the user has chosen.
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// Downloads go to `folder`. What is elsewhere is used from there.
+    pub fn choose(&self, folder: Option<PathBuf>) {
+        *self.chosen.write().unwrap_or_else(PoisonError::into_inner) = folder;
+    }
+
+    /// All folders, the one for downloads first.
+    pub fn roots(&self) -> Vec<PathBuf> {
+        let chosen = self.chosen.read().unwrap_or_else(PoisonError::into_inner);
+        let own = Some(&self.root).filter(|r| chosen.as_ref() != Some(*r));
+        chosen.iter().chain(own).cloned().collect()
+    }
+
+    fn folder_in(root: &Path, item: &Item) -> PathBuf {
+        root.join(item.shared().unwrap_or(item.id))
+    }
+
+    /// The main file of an item in one of the folders, if it is whole.
+    fn whole_in(root: &Path, item: &Item) -> Option<PathBuf> {
+        let folder = Self::folder_in(root, item);
+        let file = folder.join(item.main);
+        let whole = if item.shared().is_some() {
+            // Others may have put it there: its size tells.
+            fs::metadata(&file).is_ok_and(|m| m.is_file() && m.len() == item.bytes())
+        } else {
+            let mark = fs::read_to_string(folder.join(MARK)).unwrap_or_default();
+            mark == item.version && file.is_file()
+        };
+        whole.then_some(file)
+    }
+
+    /// Where an item is, or where it comes to.
     pub fn folder(&self, item: &Item) -> PathBuf {
-        self.root.join(item.id)
+        let roots = self.roots();
+        let there = roots.iter().find(|r| Self::whole_in(r, item).is_some());
+        let root = there.or(roots.first()).unwrap_or(&self.root);
+        Self::folder_in(root, item)
+    }
+
+    /// The note that a file among those of others was downloaded here.
+    fn note(folder: &Path, item: &Item) -> PathBuf {
+        folder.join(format!("{}.peltit", item.main))
+    }
+
+    /// Whether it may be taken away: files of others may not.
+    pub fn is_own(&self, item: &Item) -> bool {
+        item.shared().is_none() || Self::note(&self.folder(item), item).is_file()
     }
 
     /// The main file of what is installed, in the version of the catalogue.
     pub fn file(&self, id: &'static str) -> Result<PathBuf, Fault> {
         let missing = Fault::Missing(id);
         let item = catalog::find(id).ok_or(missing.clone())?;
-        let folder = self.folder(item);
-        let mark = fs::read_to_string(folder.join(MARK)).unwrap_or_default();
-        let file = folder.join(item.main);
-        if mark == item.version && file.is_file() {
-            Ok(file)
-        } else {
-            Err(missing)
-        }
+        let mut roots = self.roots().into_iter();
+        roots.find_map(|r| Self::whole_in(&r, item)).ok_or(missing)
     }
 
     pub fn has(&self, id: &'static str) -> bool {
@@ -253,7 +352,22 @@ impl Store {
         self.lacks(item).iter().map(|i| i.bytes()).sum()
     }
 
+    /// How much of the disk is needed for an item and what it needs, and how
+    /// much there is.
+    pub fn room(&self, item: &'static Item) -> (u64, Option<u64>) {
+        let needed = self.lacks(item).iter().map(|i| i.room()).sum();
+        // The folder itself may not be there yet.
+        let root = self.roots().into_iter().next().unwrap_or_default();
+        let mut above = root.ancestors();
+        let there = above.find(|f| f.is_dir());
+        (needed, there.and_then(|f| fs4::available_space(f).ok()))
+    }
+
     pub fn install(&self, item: &'static Item, heard: Heard<'_>) -> Result<(), Fault> {
+        let (needed, free) = self.room(item);
+        if let Some(free) = free.filter(|f| *f < needed) {
+            return Err(Fault::Room(needed, free));
+        }
         let mut before = 0;
         for item in self.lacks(item) {
             if !item.is_offered() {
@@ -268,28 +382,56 @@ impl Store {
     fn one(&self, item: &Item, files: &[Fetch], heard: Heard<'_>) -> Result<(), Fault> {
         let folder = self.folder(item);
         fs::create_dir_all(&folder).map_err(disk)?;
-        let _ = fs::remove_file(folder.join(MARK));
+        let shared = item.shared().is_some();
+        if shared {
+            let file = folder.join(item.main);
+            if file.exists() {
+                let why = format!("another file is there: {}", file.display());
+                return Err(Fault::Disk(why));
+            }
+        } else {
+            let _ = fs::remove_file(folder.join(MARK));
+        }
         let mut before = 0;
         for (i, fetch) in files.iter().enumerate() {
-            let part = folder.join(format!("{}-{i}.part", item.version));
+            let part = if shared {
+                format!("{}.part", item.main)
+            } else {
+                format!("{}-{i}.part", item.version)
+            };
+            let part = folder.join(part);
             transfer(fetch, fetch.url, &part, &mut |have| heard(before + have))?;
             let own = matches!(fetch.take, Take::Piece { .. });
             if !own && !is_whole(&part, fetch.hash).map_err(disk)? {
                 let _ = fs::remove_file(&part);
                 return Err(Fault::Damaged);
             }
-            unpack(fetch, &part, &folder)?;
             before += fetch.bytes;
+            unpack(fetch, &part, &folder, &mut || heard(before))?;
         }
         if !folder.join(item.main).is_file() {
             return Err(Fault::Damaged);
         }
-        fs::write(folder.join(MARK), item.version).map_err(disk)
+        let mark = if shared {
+            Self::note(&folder, item)
+        } else {
+            folder.join(MARK)
+        };
+        fs::write(mark, item.version).map_err(disk)
     }
 
-    /// Takes away the folder of an item, which holds nothing of the user.
+    /// Takes away what was downloaded here, and nothing of the user.
     pub fn remove(&self, item: &Item) -> Result<(), Fault> {
-        match fs::remove_dir_all(self.folder(item)) {
+        let folder = self.folder(item);
+        let done = if item.shared().is_none() {
+            fs::remove_dir_all(folder)
+        } else if self.is_own(item) {
+            let file = fs::remove_file(folder.join(item.main));
+            file.and_then(|()| fs::remove_file(Self::note(&folder, item)))
+        } else {
+            Ok(())
+        };
+        match done {
             Err(e) if e.kind() != io::ErrorKind::NotFound => Err(disk(e)),
             _ => Ok(()),
         }
@@ -486,6 +628,75 @@ mod tests {
         let mut names: Vec<_> = names.map(|n| n.unwrap().file_name()).collect();
         names.sort();
         assert_eq!(names, [MARK, "libOpenImageDenoise.so.2", "libtbb.so.12"]);
+    }
+
+    #[test]
+    fn files_in_a_shared_folder_are_those_of_others() {
+        let home = tempfile::tempdir().unwrap();
+        let store = Store::new(home.path().join("own"));
+        let other = home.path().join("chosen");
+        store.choose(Some(other.clone()));
+        let item = catalog::find(catalog::SD15).unwrap();
+        let file = other.join("checkpoints").join(item.main);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        // Another file by this name is not written over.
+        fs::write(&file, b"mine").unwrap();
+        assert!(!store.has(item.id));
+        let done = store.one(item, item.files, &mut |_| true);
+        assert!(matches!(done, Err(Fault::Disk(_))));
+        // The right one is used, and stays when it is to be removed.
+        File::create(&file).unwrap().set_len(item.bytes()).unwrap();
+        assert_eq!(store.file(item.id), Ok(file.clone()));
+        assert!(!store.is_own(item));
+        store.remove(item).unwrap();
+        assert!(file.exists());
+        fs::write(Store::note(file.parent().unwrap(), item), "").unwrap();
+        store.remove(item).unwrap();
+        assert_eq!(fs::read_dir(file.parent().unwrap()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn what_was_there_is_used_after_another_folder_is_chosen() {
+        let home = tempfile::tempdir().unwrap();
+        let store = Store::new(home.path().join("own"));
+        let item = catalog::find(catalog::FAST).unwrap();
+        let folder = store.folder(item);
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join(item.main), "").unwrap();
+        fs::write(folder.join(MARK), item.version).unwrap();
+        let copy = store.clone();
+        store.choose(Some(home.path().join("chosen")));
+        assert!(copy.has(item.id));
+        assert_eq!(copy.folder(item), folder);
+        let oidn = catalog::find(catalog::OIDN).unwrap();
+        assert!(copy.folder(oidn).starts_with(home.path().join("chosen")));
+    }
+
+    #[test]
+    fn a_program_comes_out_of_a_7z_and_may_be_stopped() {
+        let home = tempfile::tempdir().unwrap();
+        let from = home.path().join("from");
+        fs::create_dir_all(from.join("app/inner")).unwrap();
+        fs::write(from.join("app/main.py"), b"run").unwrap();
+        fs::write(from.join("app/inner/data"), vec![7; 700_000]).unwrap();
+        let file = home.path().join("a.7z");
+        sevenz_rust2::compress_to_path(&from, &file).unwrap();
+        let bytes = fs::read(file).unwrap();
+        let store = Store::new(home.path().join("to"));
+        let item = item("app/main.py");
+        for stop in [true, false] {
+            let url = serve(bytes.clone(), 1, usize::MAX, true);
+            let all = [fetch(url, bytes.len(), sha256(&bytes), Take::Seven)];
+            let mut whole = 0;
+            let done = store.one(&item, &all, &mut |have| {
+                whole += u32::from(have == bytes.len() as u64);
+                !stop || whole < 4
+            });
+            assert_eq!(done, if stop { Err(Fault::Cancelled) } else { Ok(()) });
+            assert_eq!(store.folder(&item).join(MARK).exists(), !stop);
+        }
+        let data = fs::read(store.folder(&item).join("app/inner/data")).unwrap();
+        assert_eq!(data, vec![7; 700_000]);
     }
 
     #[test]

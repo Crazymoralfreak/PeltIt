@@ -106,6 +106,7 @@ pub enum Target {
     PaintSwitch,
     PaintBrush,
     PaintPanel,
+    Describe,
 }
 
 /// What finishes a step.
@@ -242,10 +243,11 @@ const MATERIAL: [Step; 5] = [
 ];
 
 /// The ball with a material, to be painted.
-const PAINT: [Step; 3] = [
+const PAINT: [Step; 4] = [
     on_asset(Target::PaintSwitch, Done::HandTaken),
     on_asset(Target::PaintBrush, Done::Stroked),
     on_asset(Target::PaintPanel, Done::LayerChanged),
+    on_asset(Target::Describe, Done::Read),
 ];
 
 /// The ball with a material and a draft bake.
@@ -356,6 +358,7 @@ impl Step {
             Target::PaintSwitch => ("tour-hand", "tour-hand-text"),
             Target::PaintBrush => ("tour-stroke", "tour-stroke-text"),
             Target::PaintPanel => ("tour-layers", "tour-layers-text"),
+            Target::Describe => ("tour-describe", "tour-describe-text"),
         }
     }
 }

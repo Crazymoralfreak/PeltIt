@@ -12,6 +12,7 @@ mod batch;
 mod brush;
 mod brushes;
 mod canvas;
+mod describe_card;
 mod dress;
 mod enlarge_tool;
 mod export;
@@ -168,6 +169,7 @@ struct PeltItApp {
     brushes: brushes::Brushes,
     normals: Option<normal_tool::NormalTool>,
     enlarge: Option<enlarge_tool::EnlargeTool>,
+    describe: describe_card::Describe,
     networks: ai_page::Networks,
     assistant: assistant::Assistant,
     layouts: layout::Layouts,
@@ -194,6 +196,7 @@ impl PeltItApp {
         // Without a folder nothing is found, and nothing is downloaded.
         let models = paths.as_ref().map(Paths::models_dir).unwrap_or_default();
         let ai = Arc::new(peltit_ai::Ai::new(models));
+        ai.store.choose(settings.models.clone());
         let networks = ai_page::Networks::new(Arc::clone(&ai), paths.is_some());
         let assistant = assistant::Assistant::new(&ai);
         let mut asset = asset::Asset::default();
@@ -229,6 +232,7 @@ impl PeltItApp {
             brushes: brushes::Brushes::default(),
             normals: None,
             enlarge: None,
+            describe: describe_card::Describe::new(),
             networks,
             assistant,
             layouts: layout::Layouts::default(),
@@ -295,6 +299,7 @@ impl PeltItApp {
         self.tend_shelf(&ctx);
         self.tend_runs(&ctx);
         self.tend_assistant();
+        self.tend_describe(&ctx);
         if std::mem::take(&mut self.asset.to_ai) {
             self.page = Page::Ai;
         }

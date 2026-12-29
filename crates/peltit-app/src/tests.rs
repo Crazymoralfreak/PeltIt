@@ -12,6 +12,7 @@ use peltit_project::Slot;
 use super::*;
 
 mod assistant;
+mod describing;
 mod export;
 mod materials;
 mod networks;

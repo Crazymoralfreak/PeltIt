@@ -6,6 +6,7 @@
 
 pub mod catalog;
 pub mod chat;
+pub mod comfy;
 mod helper;
 pub mod install;
 mod picture;
@@ -29,6 +30,8 @@ pub enum Fault {
     /// The file is not the one that the catalogue names.
     Damaged,
     Disk(String),
+    /// Bytes that are needed on the disk, and those that are free.
+    Room(u64, u64),
     /// The process with the networks could not start, or it broke down.
     Helper(String),
     /// The network itself says no.
@@ -48,6 +51,14 @@ impl std::fmt::Display for Fault {
             Fault::Network(reason) => write!(f, "the download failed: {reason}"),
             Fault::Damaged => write!(f, "the downloaded file is not the expected one"),
             Fault::Disk(reason) => write!(f, "{reason}"),
+            Fault::Room(needed, free) => {
+                let gb = |b: &u64| *b as f64 / 1e9;
+                let (needed, free) = (gb(needed), gb(free));
+                write!(
+                    f,
+                    "{needed:.1} GB are needed on the disk, {free:.1} are free"
+                )
+            }
             Fault::Helper(reason) => write!(f, "the process with the model failed: {reason}"),
             Fault::Model(reason) => write!(f, "the model failed: {reason}"),
             Fault::TooLarge => write!(f, "the result would be too large"),

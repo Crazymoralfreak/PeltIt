@@ -2,6 +2,8 @@
 
 //! The model as the brush feels it.
 
+use std::sync::{Arc, Mutex, PoisonError};
+
 use glam::{Vec2, Vec3, Vec3A};
 use obvhs::BvhBuildParams;
 use obvhs::aabb::Aabb;
@@ -12,6 +14,7 @@ use obvhs::triangle::Triangle;
 use peltit_mesh::{Part, Scene};
 
 use crate::mark::Spread;
+use crate::shots::{Eye, View};
 
 pub(crate) struct Face {
     pub points: [Vec3; 3],
@@ -41,6 +44,8 @@ pub struct Body {
     /// From corner to corner of the box around it.
     pub size: f32,
     pub middle: Vec3,
+    /// How it looks from the places of pictures.
+    views: Mutex<Vec<(Eye, Arc<View>)>>,
 }
 
 impl Body {
@@ -99,7 +104,41 @@ impl Body {
             bvh,
             materials: scene.parts.iter().map(|p| p.materials.clone()).collect(),
             islands: islands.collect(),
+            views: Mutex::default(),
         }
+    }
+
+    pub(crate) fn points(&self) -> impl Iterator<Item = Vec3> {
+        self.faces.iter().flat_map(|f| f.points)
+    }
+
+    pub(crate) fn areas(&self) -> impl Iterator<Item = f32> {
+        let of = |[a, b, c]: [Vec3; 3]| (b - a).cross(c - a).length() / 2.0;
+        self.faces.iter().map(move |f| of(f.points))
+    }
+
+    /// A place of a face by the shares of its second and third corner.
+    pub(crate) fn inner(&self, face: usize, u: f32, v: f32) -> (Vec3, Vec3) {
+        let f = &self.faces[face];
+        let mix = |x: [Vec3; 3]| x[0] * (1.0 - u - v) + x[1] * u + x[2] * v;
+        (mix(f.points), mix(f.normals).normalize_or(Vec3::Z))
+    }
+
+    /// As `eye` sees it. The last ones are kept.
+    pub fn view(&self, eye: &Eye, side: usize) -> Arc<View> {
+        const KEPT: usize = 12;
+        let kept = || self.views.lock().unwrap_or_else(PoisonError::into_inner);
+        let same = |v: &&(Eye, Arc<View>)| v.0 == *eye && v.1.side == side;
+        if let Some((_, view)) = kept().iter().find(same) {
+            return Arc::clone(view);
+        }
+        let view = Arc::new(View::new(self, eye, side));
+        let mut kept = kept();
+        if kept.len() >= KEPT {
+            kept.remove(0);
+        }
+        kept.push((*eye, Arc::clone(&view)));
+        view
     }
 
     fn spot(&self, face: u32, at: Vec3) -> Spot {

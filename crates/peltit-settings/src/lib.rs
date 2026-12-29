@@ -177,6 +177,10 @@ pub struct Settings {
     pub substance: Option<PathBuf>,
     pub agents: Agents,
     pub chat: Chat,
+    pub comfy: Comfy,
+    /// Where neural networks are downloaded to, if not to the folder of
+    /// PeltIt.
+    pub models: Option<PathBuf>,
     /// External MCP servers whose tools the assistant may use.
     pub servers: Vec<Server>,
 }
@@ -202,6 +206,21 @@ pub struct Agents {
 pub struct Chat {
     pub url: String,
     pub model: String,
+}
+
+/// ComfyUI, which draws textures by a description.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Comfy {
+    /// Where it answers; empty: it is looked for on this computer.
+    pub url: String,
+    /// It may be on another computer.
+    pub outside: bool,
+    /// The folder of the one to start, if the user has shown it.
+    pub home: Option<PathBuf>,
+    /// The model to draw with; empty: the best that is there.
+    pub checkpoint: String,
+    pub fine: bool,
 }
 
 /// Whether the assistant may use a tool of an external server.
@@ -268,6 +287,8 @@ impl Default for Settings {
             substance: None,
             agents: Agents::default(),
             chat: Chat::default(),
+            comfy: Comfy::default(),
+            models: None,
             servers: Vec::new(),
         }
     }

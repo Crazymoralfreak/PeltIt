@@ -45,6 +45,18 @@ A material that covers the whole model can be painted away: take the **Mask** to
 
 Click to set points and drag them. **Delete** removes a point, **Enter** lets the curve go. Click one of its points later to edit it again. **Fix in the layer** makes an ordinary stroke of it.
 
+## Texture by description
+
+The button **Texture by description** below the layers draws the model from your words. It needs ComfyUI with a model; the article “Models and AI” tells how to install it.
+
+1. Describe the result in English, such as `rusty iron armor, worn edges`.
+2. Press **Draw from all sides**. The pictures become a layer of their own, which you can erase, paint over and blend like any other.
+3. Turn the model to a place that went wrong and press **Draw from here**. To replace what is there, turn on **Redraw what is there too**.
+
+**Show where the views disagree** marks in orange where the pictures did not match, and in violet what none of them shows. Nearly every complex model has such places; correct them with the brush.
+
+The neural network draws only colour, with shadows and highlights of its own invention. Set roughness and metal with other layers.
+
 ## Your own brushes
 
 **Editor** in the **Brush** card opens the brush editor: the shape, spacing, scatter and pen pressure, with a field to try them. **Import** opens sets `.peltbrush` and pictures: a picture becomes the shape of a brush, bright where it paints. **Save to a file** writes a set for another computer.

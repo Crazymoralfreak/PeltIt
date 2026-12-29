@@ -896,6 +896,8 @@ impl PeltItApp {
             | Ask::RecipeAs
             | Ask::Brushes
             | Ask::BrushesAs
+            | Ask::ComfyFolder
+            | Ask::ModelsFolder
             | Ask::AgentFolder => {}
         }
     }

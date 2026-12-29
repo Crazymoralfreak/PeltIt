@@ -344,6 +344,11 @@ struct Own<'a> {
     call: &'a Call<'a>,
 }
 
+/// Programs are installed by the user alone.
+fn for_agents(item: &catalog::Item) -> bool {
+    item.is_offered() && item.kind != catalog::Kind::Program
+}
+
 fn is_project(path: &Path) -> Result<(), Refusal> {
     let end = path.extension().unwrap_or_default();
     if end.eq_ignore_ascii_case("peltit") {
@@ -358,7 +363,7 @@ impl Own<'_> {
     fn status(&self) -> Value {
         let agents = self.access.agents;
         let store = &self.tools.ai.store;
-        let networks = catalog::ITEMS.iter().filter(|i| i.is_offered());
+        let networks = catalog::ITEMS.iter().filter(|i| for_agents(i));
         let networks = networks.map(|i| {
             json!({
                 "id": i.id, "name": i.name, "license": i.license,
@@ -726,7 +731,7 @@ impl Own<'_> {
     }
 
     fn install(&self, id: &str) -> Result<Value, Refusal> {
-        let item = catalog::find(id).filter(|i| i.is_offered());
+        let item = catalog::find(id).filter(|i| for_agents(i));
         let item = item.ok_or_else(|| Refusal::new("arguments", "status has the ids"))?;
         let store = &self.tools.ai.store;
         if store.lacks(item).is_empty() {

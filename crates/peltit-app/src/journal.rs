@@ -98,6 +98,13 @@ pub enum Event {
         name: String,
         reason: String,
     },
+    /// Pictures by a description are on the model, or are not.
+    Drawn {
+        name: String,
+    },
+    DrawFailed {
+        reason: String,
+    },
 }
 
 impl Event {
@@ -111,6 +118,7 @@ impl Event {
             | Event::BakeFailed { .. }
             | Event::RunFailed { .. }
             | Event::NotInstalled { .. }
+            | Event::DrawFailed { .. }
             | Event::ModelFailed { .. } => Level::Error,
             _ => Level::Info,
         }
@@ -141,6 +149,8 @@ impl Event {
             Event::RunFailed { .. } => "journal-run-failed",
             Event::Installed { .. } => "journal-installed",
             Event::NotInstalled { .. } => "journal-not-installed",
+            Event::Drawn { .. } => "journal-drawn",
+            Event::DrawFailed { .. } => "journal-draw-failed",
         }
     }
 
@@ -165,10 +175,11 @@ impl Event {
             Event::MapsWritten { count, folder } => vec![("count", count), ("folder", folder)],
             Event::RunDone { count, seconds } => vec![("count", count), ("seconds", seconds)],
             Event::RunFailed { count, reason } => vec![("count", count), ("reason", reason)],
-            Event::Installed { name } => vec![("name", name)],
+            Event::Installed { name } | Event::Drawn { name } => vec![("name", name)],
             Event::NotInstalled { name, reason } => vec![("name", name), ("reason", reason)],
             Event::UpdateFailed { reason }
             | Event::BakeFailed { reason }
+            | Event::DrawFailed { reason }
             | Event::WriteFailed { reason } => {
                 vec![("reason", reason)]
             }

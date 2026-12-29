@@ -253,6 +253,7 @@ struct Viewer<'a> {
     shelf: &'a mut crate::shelf::Shelf,
     flow: &'a mut crate::flow::Flow,
     brushes: &'a mut crate::brushes::Brushes,
+    describe: &'a mut crate::describe_card::Describe,
 }
 
 impl TabViewer for Viewer<'_> {
@@ -280,7 +281,8 @@ impl TabViewer for Viewer<'_> {
             }
             Panel::Parameters if started => return parameters::show(ui, self.asset, self.tr),
             Panel::Paint if self.asset.can_paint() => {
-                return paint_panel::show(ui, self.asset, self.shelf, self.brushes, self.tr);
+                let tools = (&mut *self.brushes, &mut *self.describe);
+                return paint_panel::show(ui, self.asset, self.shelf, tools, self.tr);
             }
             Panel::Materials => return self.shelf.show(ui, self.asset, self.tr),
             Panel::Graph if !self.asset.worn().is_empty() => {
@@ -408,6 +410,7 @@ impl PeltItApp {
                             shelf: &mut self.shelf,
                             flow: &mut self.flow,
                             brushes: &mut self.brushes,
+                            describe: &mut self.describe,
                         },
                     );
                 name_separators(ui.ctx(), &self.tr);

@@ -18,6 +18,7 @@ peltit-engines = { path = "../peltit-engines" }
 peltit-graph = { path = "../peltit-graph" }
 peltit-material = { path = "../peltit-material" }
 peltit-mesh = { path = "../peltit-mesh" }
+peltit-paint = { path = "../peltit-paint" }
 peltit-project = { path = "../peltit-project" }
 peltit-texture = { path = "../peltit-texture" }
 peltit-uv = { path = "../peltit-uv" }
@@ -27,5 +28,4 @@ serde_json = "1"
 
 [dev-dependencies]
 glam = "0.34.4"
-peltit-paint = { path = "../peltit-paint" }
 tempfile = "3.27.0"

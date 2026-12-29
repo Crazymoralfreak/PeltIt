@@ -209,6 +209,10 @@ pub enum Ask {
     /// Sets of brushes or pictures for new ones, and where to write a set.
     Brushes,
     BrushesAs,
+    /// The folder where ComfyUI is.
+    ComfyFolder,
+    /// Where neural networks are downloaded to.
+    ModelsFolder,
     /// Where `sbsrender` of Adobe is.
     SubstanceTool,
     /// Where to write the material that is picked in the library.
@@ -749,6 +753,13 @@ impl PeltItApp {
                 News::Picked(files, Ask::BrushesAs) => {
                     files.iter().take(1).for_each(|f| self.brushes_save(f));
                 }
+                News::Picked(files, Ask::ModelsFolder) => {
+                    self.models_folder(files.into_iter().next());
+                }
+                News::Picked(files, Ask::ComfyFolder) => {
+                    self.settings.comfy.home = files.into_iter().next();
+                    self.describe.forget();
+                }
                 News::Picked(files, Ask::SubstanceTool) => {
                     self.settings.substance = files.into_iter().next();
                 }
@@ -1030,12 +1041,16 @@ impl PeltItApp {
                 | Ask::MaterialFolder
                 | Ask::AssetFolder
                 | Ask::AgentFolder
+                | Ask::ComfyFolder
+                | Ask::ModelsFolder
         ) {
             let title = match ask {
                 Ask::MaterialFolder => self.tr.tr("shelf-import-folder"),
                 Ask::BatchAssets | Ask::BatchWatch => self.tr.tr("batch-models-folder"),
                 Ask::StepFolder(_) => self.tr.tr("batch-choose-folder"),
                 Ask::AgentFolder => self.tr.tr("access-add"),
+                Ask::ComfyFolder => self.tr.tr("comfy-folder"),
+                Ask::ModelsFolder => self.tr.tr("ai-folder"),
                 _ => self.tr.tr("bake-folder"),
             };
             let folder = dialog.set_title(title).pick_folder();

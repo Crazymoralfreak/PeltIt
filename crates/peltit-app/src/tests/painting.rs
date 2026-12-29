@@ -299,7 +299,7 @@ fn the_painting_tour_leaves_the_project_alone() {
         let mut w = window([1200.0, 760.0], settings(language, "light"));
         w.state_mut().start_tour(tour::Course::Paint);
         w.run_steps(4);
-        for step in 0..3 {
+        for step in 0..4 {
             assert_eq!(w.state().tour.as_ref().unwrap().step, step);
             let target = w.state().tour.as_ref().unwrap().target().unwrap();
             let rect = tour::last_place(&w.ctx, target).unwrap();
@@ -315,6 +315,14 @@ fn the_painting_tour_leaves_the_project_alone() {
                     settled(&mut w);
                     let at = middle(&w);
                     drag(&mut w, at, vec2(40.0, 0.0), Modifiers::NONE);
+                }
+                3 => {
+                    let label = if language == "en" {
+                        "Finish"
+                    } else {
+                        "Завершить"
+                    };
+                    w.get_by_label(label).click();
                 }
                 _ => {
                     let asset = &mut w.state_mut().asset;

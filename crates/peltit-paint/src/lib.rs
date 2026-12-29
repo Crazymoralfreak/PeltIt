@@ -11,6 +11,7 @@ mod kit;
 mod lay;
 mod make;
 mod mark;
+mod shots;
 
 pub use body::{Body, Spot, island};
 pub use canvas::{BLOCK, Easel, Frame, Open, Painted, Places};
@@ -19,6 +20,7 @@ pub use kit::{EXTENSION as KIT_EXTENSION, Kit, Preset, Press};
 pub use lay::{Lay, Way};
 pub use make::{Curve, Knot, Pen, Spray, Symmetry, drip, spray};
 pub use mark::{Brush, Ink, Mark, Marks, Point, Spread, What};
+pub use shots::{Cast, Eye, Shot, Shots, Told, View};
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]

@@ -178,6 +178,72 @@ impl Image {
         out
     }
 
+    /// A rectangle of it; what lies outside is left black.
+    pub fn part(&self, x: u32, y: u32, width: u32, height: u32) -> Self {
+        let mut out = Self::new(width, height, self.channels);
+        out.lay(self, (x, y), (0, 0));
+        out
+    }
+
+    /// Copies `from`, beginning at `at` in it, to `to` here, as far as both go.
+    pub fn lay(&mut self, from: &Self, at: (u32, u32), to: (u32, u32)) {
+        let left = |all: u32, start: u32| all.saturating_sub(start);
+        let width = left(self.width, to.0).min(left(from.width, at.0)) as usize;
+        let height = left(self.height, to.1).min(left(from.height, at.1));
+        if width == 0 || self.channels != from.channels {
+            return;
+        }
+        let n = usize::from(self.channels);
+        let start = |of: &Self, x: u32, y: u32| (y as usize * of.width as usize + x as usize) * n;
+        for row in 0..height {
+            let (a, b) = (start(from, at.0, at.1 + row), start(self, to.0, to.1 + row));
+            self.data[b..b + width * n].copy_from_slice(&from.data[a..a + width * n]);
+        }
+    }
+
+    /// The same colours in another size.
+    pub fn resized(&self, width: u32, height: u32) -> Self {
+        use image::{ImageBuffer, Rgb, imageops};
+        if (width, height) == (self.width, self.height) || self.channels != 3 {
+            return self.clone();
+        }
+        let own = ImageBuffer::<Rgb<u16>, _>::from_raw(self.width, self.height, &*self.data);
+        own.map_or_else(
+            || Self::new(width, height, 3),
+            |own| Self {
+                width,
+                height,
+                channels: 3,
+                data: imageops::resize(&own, width, height, imageops::FilterType::CatmullRom)
+                    .into_raw(),
+            },
+        )
+    }
+
+    /// The bytes of a PNG with 8 bits in a channel.
+    pub fn to_png(&self) -> Result<Vec<u8>, Error> {
+        let mut out = Vec::new();
+        let done = self.encode(&mut out, false);
+        done.map_err(|e| Error::Damaged(e.to_string()))?;
+        Ok(out)
+    }
+
+    /// The bytes of a JPEG, for pictures whose size matters more than the
+    /// last bit. Three channels only.
+    pub fn to_jpeg(&self, quality: u8) -> Result<Vec<u8>, Error> {
+        use image::{ExtendedColorType, codecs::jpeg::JpegEncoder};
+        let mut out = Vec::new();
+        let bytes: Vec<u8> = self.data.iter().map(|v| write::byte(*v)).collect();
+        let done = JpegEncoder::new_with_quality(&mut out, quality).encode(
+            &bytes,
+            self.width,
+            self.height,
+            ExtendedColorType::Rgb8,
+        );
+        done.map_err(|e| Error::Damaged(e.to_string()))?;
+        Ok(out)
+    }
+
     /// Writes a PNG with 8 or 16 bits in a channel, whole or not at all.
     pub fn write_png(&self, path: &Path, deep: bool) -> Result<(), Error> {
         write::whole(path, |out| self.encode(out, deep))

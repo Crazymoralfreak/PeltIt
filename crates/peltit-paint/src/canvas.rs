@@ -12,6 +12,7 @@ use rayon::prelude::*;
 use crate::body::Body;
 use crate::dabs::{Dab, Print, dabs};
 use crate::mark::{Mark, Marks, What, oct, same, unoct};
+use crate::shots::Cast;
 
 /// The side of a block.
 pub const BLOCK: usize = 64;
@@ -232,6 +233,61 @@ impl Frame {
         out
     }
 
+    /// The numbers of the areas that lie in each block.
+    fn sorted(&self, areas: impl Iterator<Item = [u32; 4]>) -> BTreeMap<usize, Vec<u32>> {
+        let mut out: BTreeMap<usize, Vec<u32>> = BTreeMap::new();
+        for (i, [x0, y0, x1, y1]) in areas.enumerate() {
+            for y in y0 as usize / BLOCK..=y1 as usize / BLOCK {
+                for x in x0 as usize / BLOCK..=x1 as usize / BLOCK {
+                    let list = out.entry(y * self.across + x).or_default();
+                    list.push(i as u32);
+                }
+            }
+        }
+        out
+    }
+
+    /// The part of an area that lies in a block, and its corner.
+    fn part(&self, block: usize, [x0, y0, x1, y1]: [u32; 4]) -> ([u32; 4], u32, u32) {
+        let left = (block % self.across * BLOCK) as u32;
+        let top = (block / self.across * BLOCK) as u32;
+        let end = BLOCK as u32 - 1;
+        let area = [
+            x0.max(left),
+            y0.max(top),
+            x1.min(left + end),
+            y1.min(top + end),
+        ];
+        (area, left, top)
+    }
+
+    /// The colours that pictures leave, by block; None where they say
+    /// nothing.
+    fn cast(&self, cast: &Cast, doubt: bool) -> Vec<(usize, Vec<Option<[f32; 3]>>)> {
+        let one = |face: u32| {
+            let flat = self.flat(face)?;
+            let area = self.inside(flat.low, flat.high)?;
+            Some((face, area, flat))
+        };
+        let all = 0..self.body.faces.len() as u32;
+        let jobs: Vec<_> = all.into_par_iter().filter_map(one).collect();
+        let blocks: Vec<_> = self.sorted(jobs.iter().map(|j| j.1)).into_iter().collect();
+        let make = |(block, list): (usize, Vec<u32>)| {
+            let mut pixels = vec![None; AREA];
+            for (face, area, flat) in list.iter().map(|i| &jobs[*i as usize]) {
+                let normals = &self.body.faces[*face as usize].normals;
+                let (area, left, top) = self.part(block, *area);
+                Self::each(flat, area, |x, y, at, [u, v]| {
+                    let n = normals[0] * (1.0 - u - v) + normals[1] * u + normals[2] * v;
+                    pixels[((y - top) * BLOCK as u32 + x - left) as usize] =
+                        cast.paint(at, n.normalize_or_zero(), doubt);
+                });
+            }
+            (block, pixels)
+        };
+        blocks.into_par_iter().map(make).collect()
+    }
+
     /// Covers pixels with prints, or with whole faces for none.
     fn cover(&self, work: &Work<'_>, cover: &mut Cover) -> Vec<usize> {
         let one = |(dab, face): (u32, u32)| {
@@ -266,17 +322,7 @@ impl Frame {
             Some((dab, face, area, flat))
         };
         let jobs: Vec<_> = work.pairs.par_iter().copied().filter_map(one).collect();
-        let mut by_block: BTreeMap<usize, Vec<u32>> = BTreeMap::new();
-        for (i, (_, _, [x0, y0, x1, y1], _)) in jobs.iter().enumerate() {
-            for y in *y0 as usize / BLOCK..=*y1 as usize / BLOCK {
-                for x in *x0 as usize / BLOCK..=*x1 as usize / BLOCK {
-                    by_block
-                        .entry(y * self.across + x)
-                        .or_default()
-                        .push(i as u32);
-                }
-            }
-        }
+        let by_block = self.sorted(jobs.iter().map(|j| j.2));
         let mut blocks: Vec<_> = by_block
             .into_iter()
             .map(|(block, list)| {
@@ -285,16 +331,8 @@ impl Frame {
             })
             .collect();
         blocks.par_iter_mut().for_each(|(block, list, pixels)| {
-            let left = (*block % self.across * BLOCK) as u32;
-            let top = (*block / self.across * BLOCK) as u32;
-            let end = BLOCK as u32 - 1;
-            for (dab, face, [x0, y0, x1, y1], flat) in list.iter().map(|i| &jobs[*i as usize]) {
-                let area = [
-                    (*x0).max(left),
-                    (*y0).max(top),
-                    (*x1).min(left + end),
-                    (*y1).min(top + end),
-                ];
+            for (dab, face, area, flat) in list.iter().map(|i| &jobs[*i as usize]) {
+                let (area, left, top) = self.part(*block, *area);
                 let normals = &self.body.faces[*face as usize].normals;
                 let dab = work.dabs.get(*dab as usize).zip(work.print);
                 Self::each(flat, area, |x, y, at, [u, v]| {
@@ -357,7 +395,7 @@ impl Colour {
     fn new(mark: &Mark, inks: bool) -> Self {
         let strength = match &mark.what {
             What::Stroke { brush, .. } => brush.strength,
-            What::Fill { .. } => 1.0,
+            What::Fill { .. } | What::Shots(_) => 1.0,
         };
         let one = |v: f32| [v, 0.0, 0.0];
         let ink = &mark.ink;
@@ -478,6 +516,35 @@ impl Painted {
         for (b, pixels) in made {
             self.blocks[b] = Some(Arc::new(pixels));
         }
+        self.beyond(frame, touched)
+    }
+
+    /// Lays the colours of pictures over what is there.
+    fn cast(&mut self, frame: &Frame, made: Vec<(usize, Vec<Option<[f32; 3]>>)>) {
+        let n = self.planes;
+        let touched: Vec<usize> = made.iter().map(|m| m.0).collect();
+        let make = |(b, colours): (usize, Vec<Option<[f32; 3]>>)| {
+            let old = self.blocks[b].as_ref();
+            let mut pixels = old.map_or_else(|| vec![0; AREA * n], |o| (**o).clone());
+            for (pixel, colour) in pixels.chunks_mut(n).zip(colours) {
+                if let Some(colour) = colour {
+                    let colour = colour.map(peltit_texture::unit);
+                    pixel[..3].copy_from_slice(&colour);
+                    pixel[3] = u16::MAX;
+                }
+            }
+            (b, pixels)
+        };
+        let made: Vec<_> = made.into_par_iter().map(make).collect();
+        for (b, pixels) in made {
+            self.blocks[b] = Some(Arc::new(pixels));
+        }
+        self.beyond(frame, &touched);
+    }
+
+    /// Repeats what changed beyond the edges of the islands.
+    fn beyond(&mut self, frame: &Frame, touched: &[usize]) -> Vec<usize> {
+        let n = self.planes;
         // What islands repeat beyond their edges, in the blocks around too.
         let reach = (frame.padding as usize).div_ceil(BLOCK) as i64;
         let side = frame.across as i64;
@@ -618,6 +685,17 @@ impl Easel {
     }
 
     fn put(&mut self, mark: &Arc<Mark>) {
+        if let What::Shots(shots) = &mark.what {
+            if self.inks {
+                let cast = Cast::new(&self.frame.body, &shots.list, shots.fill);
+                if !cast.is_empty() {
+                    let made = self.frame.cast(&cast, shots.doubt);
+                    self.now.cast(&self.frame, made);
+                }
+            }
+            self.keep(Arc::clone(mark));
+            return;
+        }
         let mut cover = Cover::default();
         let touched = match &mark.what {
             What::Stroke {
@@ -646,6 +724,7 @@ impl Easel {
                 };
                 self.frame.cover(&work, &mut cover)
             }
+            What::Shots(_) => Vec::new(),
         };
         let mut touched = touched;
         touched.sort_unstable();

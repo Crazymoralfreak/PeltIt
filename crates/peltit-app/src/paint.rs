@@ -185,6 +185,10 @@ pub struct Painting {
     pen: Pen,
     /// Where the last stroke ended, for a straight line.
     last: Option<Point>,
+    /// Shows how well the pictures of a layer fit together.
+    pub doubt: bool,
+    /// Shows what a picture from here would take in.
+    pub frame: bool,
     /// The place that is shown under the pointer.
     shown: Option<(Pos2, u64)>,
     stamp: Option<(Point, Pos2)>,
@@ -242,6 +246,8 @@ impl Default for Painting {
             to_seams: false,
             curve: None,
             knot: None,
+            doubt: false,
+            frame: false,
             grip: None,
             stroke: None,
             pen: Pen::default(),
@@ -493,7 +499,7 @@ impl Asset {
         }
     }
 
-    fn body(&self) -> Option<Arc<Body>> {
+    pub(crate) fn body(&self) -> Option<Arc<Body>> {
         self.dress.body(self.low()?).cloned()
     }
 
@@ -1243,6 +1249,12 @@ fn curve_work(
 /// The ring of the brush, and the curve that is edited.
 pub fn draw(ui: &Ui, response: &egui::Response, asset: &Asset, sight: &Sight<'_>, p: &Palette) {
     let painter = ui.painter_at(sight.rect);
+    if asset.paint.frame {
+        let side = egui::Vec2::splat(sight.rect.height());
+        let square = Rect::from_center_size(sight.rect.center(), side).shrink(2.0);
+        let line = Line::new(2.0, p.accent);
+        painter.rect_stroke(square, 4.0, line, egui::StrokeKind::Inside);
+    }
     if asset.paint.tool == Tool::Curve
         && let Some((_, curve)) = asset.curve()
     {

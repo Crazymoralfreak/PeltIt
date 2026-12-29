@@ -30,7 +30,7 @@ pub enum Tip {
     Picture(#[serde(with = "picture")] Arc<Vec<u8>>),
 }
 
-mod picture {
+pub(crate) mod picture {
     use std::sync::Arc;
 
     use base64::Engine;
@@ -56,7 +56,7 @@ pub(crate) fn chance(seed: u32, a: u32, b: u32) -> f32 {
     (x >> 8) as f32 / 16_777_216.0
 }
 
-fn smooth(from: f32, to: f32, x: f32) -> f32 {
+pub(crate) fn smooth(from: f32, to: f32, x: f32) -> f32 {
     let t = ((x - from) / (to - from).max(1e-6)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }

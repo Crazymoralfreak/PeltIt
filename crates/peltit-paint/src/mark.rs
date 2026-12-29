@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::dabs::Tip;
 use crate::make::Curve;
+use crate::shots::Shots;
 
 /// More points than a hand draws in one stroke; a file may say anything.
 const MOST_POINTS: usize = 2_000_000;
@@ -243,6 +244,8 @@ pub enum What {
         at: Vec3,
         normal: Vec3,
     },
+    /// Pictures from several sides; only on layers of colours.
+    Shots(Shots),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -263,6 +266,7 @@ impl Mark {
         self.ink.is_sound()
             && match &self.what {
                 What::Fill { at, normal, .. } => at.is_finite() && normal.is_finite(),
+                What::Shots(shots) => shots.is_sound(),
                 What::Stroke {
                     brush,
                     paths,
@@ -352,6 +356,11 @@ impl Marks {
                 What::Fill { at, normal, .. } => {
                     *at = turn(*at) * scale;
                     *normal = turn(*normal);
+                }
+                What::Shots(shots) => {
+                    for shot in &mut shots.list {
+                        shot.eye = shot.eye.moved(turn, scale);
+                    }
                 }
             }
             Arc::new(mark)

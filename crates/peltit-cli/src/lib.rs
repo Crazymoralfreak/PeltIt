@@ -364,7 +364,7 @@ impl Screen<'_> {
 }
 
 fn serve(paths: &Paths, to: &mut Screen<'_>) {
-    let ai = Arc::new(peltit_ai::Ai::new(paths.models_dir()));
+    let ai = models::ai(paths);
     let file = paths.settings_file();
     let settings = move || peltit_settings::load(&file).0;
     let tools = peltit_tools::Tools {

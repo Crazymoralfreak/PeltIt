@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use eframe::egui;
 use peltit_graph::{Baked, Channel, Failure, Graph, Maps};
 use peltit_material::{Patch, Stage};
-use peltit_paint::{Body, Marks};
+use peltit_paint::{Body, Marks, Shots};
 use peltit_project::{Area, Worn};
 use peltit_render::{Block, Coat, LAYERS, Shading, Skin};
 pub(crate) use peltit_work::dress::{
@@ -68,6 +68,9 @@ pub struct Dress {
     failed: Option<(Task, Fault)>,
     job: Option<Job>,
     pub painter: Option<Painter>,
+    /// The number of the brush thread that was last told whether to show
+    /// how pictures fit, and what it was told.
+    doubted: (u64, bool),
     /// The model under the brush, by the number of the Low-Poly.
     body: Option<(u64, Arc<Body>)>,
     /// What the brush has changed since the card has seen the maps: the
@@ -459,9 +462,21 @@ impl Asset {
             && only_strokes(&done.order, &task.order, painter.layer)
         {
             if let Some(layer) = task.order.layers.get(painter.layer) {
-                painter.go_to(layer.look.marks.clone());
+                painter.go_to(shown_marks(&layer.look.marks, self.paint.doubt));
             }
             *done = task.clone();
+        }
+        // The pictures of a layer, or how well they fit together.
+        let looks = (dress.painter.as_ref()).map_or((0, false), |p| (p.number, self.paint.doubt));
+        if dress.doubted != looks && dress.job.is_none() {
+            // A new thread shows the pictures as they are.
+            if (looks.1 || dress.doubted.0 == looks.0)
+                && let (Some((done, _)), Some(painter)) = (&dress.done, &dress.painter)
+                && let Some(layer) = done.order.layers.get(painter.layer)
+            {
+                painter.go_to(shown_marks(&layer.look.marks, looks.1));
+            }
+            dress.doubted = looks;
         }
         let same = |t: &Task| {
             let (done, painter) = (self.dress.done.as_ref(), &self.dress.painter);
@@ -538,6 +553,25 @@ impl Asset {
             Err(fault) => self.dress.failed = Some((job.task, fault)),
         }
     }
+}
+
+/// The marks as the view shows them.
+fn shown_marks(marks: &Marks, doubt: bool) -> Marks {
+    let mut out = marks.clone();
+    if !doubt {
+        return out;
+    }
+    for (i, mark) in marks.0.iter().enumerate() {
+        if let peltit_paint::What::Shots(shots) = &mark.what {
+            let mut mark = (**mark).clone();
+            mark.what = peltit_paint::What::Shots(Shots {
+                doubt: true,
+                ..shots.clone()
+            });
+            out = out.changed(i, Some(mark));
+        }
+    }
+    out
 }
 
 impl Asset {

@@ -9,6 +9,10 @@ pub enum Kind {
     Runtime,
     Enlarge,
     Denoise,
+    /// ComfyUI, a program of its own.
+    Program,
+    /// What ComfyUI draws with.
+    Draw,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -36,6 +40,8 @@ pub enum Take {
     /// The files in the folder `lib` of a `.tar.gz` that begin so, without
     /// those that have one of the other words in their names.
     Tar(&'static [&'static str], &'static [&'static str]),
+    /// All of a `.7z`.
+    Seven,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -70,12 +76,39 @@ impl Item {
     pub fn is_offered(&self) -> bool {
         !self.files.is_empty()
     }
+
+    /// The folder that ComfyUI and its friends keep such files in. Others may
+    /// use the same one, so only the files themselves are touched there.
+    pub fn shared(&self) -> Option<&'static str> {
+        match self.id {
+            SDXL | SD15 => Some("checkpoints"),
+            SDXL_SHAPE | SD15_SHAPE => Some("controlnet"),
+            _ => None,
+        }
+    }
+
+    /// How much of the disk is needed at most while it is installed.
+    pub fn room(&self) -> u64 {
+        let one = |f: &Fetch| match f.take {
+            Take::File(_) => f.bytes,
+            // The archive lies beside what comes out of it.
+            Take::Seven => f.bytes * 5,
+            _ => f.bytes * 4,
+        };
+        self.files.iter().map(one).sum()
+    }
 }
 
 pub const RUNTIME: &str = "onnxruntime";
 pub const FAST: &str = "realesr-general-x4v3";
 pub const FINE: &str = "realesrgan-x4plus";
 pub const OIDN: &str = "oidn";
+/// ComfyUI for the graphics cards of each maker.
+pub const COMFY: [&str; 3] = ["comfyui-nvidia", "comfyui-amd", "comfyui-intel"];
+pub const SDXL: &str = "sdxl";
+pub const SDXL_SHAPE: &str = "sdxl-shape";
+pub const SD15: &str = "sd15";
+pub const SD15_SHAPE: &str = "sd15-shape";
 
 /// The package of 1.24.4 for all systems but Windows.
 #[cfg(not(windows))]
@@ -220,7 +253,46 @@ const OIDN_MAIN: &str = "libOpenImageDenoise.2.dylib";
 #[cfg(not(any(windows, target_os = "macos")))]
 const OIDN_MAIN: &str = "libOpenImageDenoise.so.2";
 
-pub static ITEMS: [Item; 4] = [
+const COMFY_MAIN: &str = "ComfyUI_windows_portable/ComfyUI/main.py";
+const COMFY_VERSION: &str = "0.50.0";
+const COMFY_LICENSE: &str = "GPL-3.0";
+const COMFY_SOURCE: &str = "https://github.com/Comfy-Org/ComfyUI";
+
+/// Its makers have ready ones for Windows only; elsewhere the user installs
+/// it as they describe, and PeltIt finds it.
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod portable {
+    use super::{Fetch, Hash, Take};
+
+    pub const NVIDIA: &[Fetch] = &[Fetch {
+        url: "https://github.com/Comfy-Org/ComfyUI/releases/download/v0.50.0/ComfyUI_windows_portable_nvidia.7z",
+        bytes: 1_970_315_900,
+        hash: Hash::Sha256("ee186ed7678eba4ce4afde6c1d4c0ff8eff708043fa7bf926c2bdb28e7b59f1d"),
+        take: Take::Seven,
+    }];
+    pub const AMD: &[Fetch] = &[Fetch {
+        url: "https://github.com/Comfy-Org/ComfyUI/releases/download/v0.50.0/ComfyUI_windows_portable_amd.7z",
+        bytes: 1_587_621_825,
+        hash: Hash::Sha256("e225d57f159956f0625d7118ce92f6a370e01d71751b7440c55cb3ed8baf7563"),
+        take: Take::Seven,
+    }];
+    pub const INTEL: &[Fetch] = &[Fetch {
+        url: "https://github.com/Comfy-Org/ComfyUI/releases/download/v0.50.0/ComfyUI_windows_portable_intel.7z",
+        bytes: 1_403_003_776,
+        hash: Hash::Sha256("85404bb9242ed73f56c0eef7eb67f766433632744ecd93bfbb4789f6a146bbc7"),
+        take: Take::Seven,
+    }];
+}
+#[cfg(not(all(windows, target_arch = "x86_64")))]
+mod portable {
+    use super::Fetch;
+
+    pub const NVIDIA: &[Fetch] = &[];
+    pub const AMD: &[Fetch] = &[];
+    pub const INTEL: &[Fetch] = &[];
+}
+
+pub static ITEMS: [Item; 11] = [
     Item {
         id: FAST,
         kind: Kind::Enlarge,
@@ -281,6 +353,103 @@ pub static ITEMS: [Item; 4] = [
         source: "https://onnxruntime.ai",
         files: ORT_ALL,
         main: ORT_MAIN,
+        needs: None,
+    },
+    Item {
+        id: COMFY[0],
+        kind: Kind::Program,
+        name: "ComfyUI (NVIDIA)",
+        version: COMFY_VERSION,
+        license: COMFY_LICENSE,
+        source: COMFY_SOURCE,
+        files: portable::NVIDIA,
+        main: COMFY_MAIN,
+        needs: None,
+    },
+    Item {
+        id: COMFY[1],
+        kind: Kind::Program,
+        name: "ComfyUI (AMD)",
+        version: COMFY_VERSION,
+        license: COMFY_LICENSE,
+        source: COMFY_SOURCE,
+        files: portable::AMD,
+        main: COMFY_MAIN,
+        needs: None,
+    },
+    Item {
+        id: COMFY[2],
+        kind: Kind::Program,
+        name: "ComfyUI (Intel)",
+        version: COMFY_VERSION,
+        license: COMFY_LICENSE,
+        source: COMFY_SOURCE,
+        files: portable::INTEL,
+        main: COMFY_MAIN,
+        needs: None,
+    },
+    Item {
+        id: SDXL,
+        kind: Kind::Draw,
+        name: "Stable Diffusion XL 1.0",
+        version: "1.0",
+        license: "CreativeML Open RAIL++-M",
+        source: "https://huggingface.co/stabilityai/stable-diffusion-xl-base-1.0",
+        files: &[Fetch {
+            url: "https://huggingface.co/stabilityai/stable-diffusion-xl-base-1.0/resolve/462165984030d82259a11f4367a4eed129e94a7b/sd_xl_base_1.0.safetensors",
+            bytes: 6_938_078_334,
+            hash: Hash::Sha256("31e35c80fc4829d14f90153f4c74cd59c90b779f6afe05a74cd6120b893f7e5b"),
+            take: Take::File("sd_xl_base_1.0.safetensors"),
+        }],
+        main: "sd_xl_base_1.0.safetensors",
+        needs: Some(SDXL_SHAPE),
+    },
+    Item {
+        id: SDXL_SHAPE,
+        kind: Kind::Draw,
+        name: "ControlNet Union SDXL",
+        version: "1.0",
+        license: "Apache-2.0",
+        source: "https://huggingface.co/xinsir/controlnet-union-sdxl-1.0",
+        files: &[Fetch {
+            url: "https://huggingface.co/xinsir/controlnet-union-sdxl-1.0/resolve/801a4a3fa3d4c936f4feea95b98607bc6726f80c/diffusion_pytorch_model.safetensors",
+            bytes: 2_512_030_408,
+            hash: Hash::Sha256("a9e13fd61f3193887791c8a0dd07a07202174dc47d5ddaea94ea1344f07c7467"),
+            take: Take::File("controlnet-union-sdxl-1.0.safetensors"),
+        }],
+        main: "controlnet-union-sdxl-1.0.safetensors",
+        needs: None,
+    },
+    Item {
+        id: SD15,
+        kind: Kind::Draw,
+        name: "Stable Diffusion 1.5",
+        version: "1.5",
+        license: "CreativeML Open RAIL-M",
+        source: "https://huggingface.co/Comfy-Org/stable-diffusion-1.5",
+        files: &[Fetch {
+            url: "https://huggingface.co/Comfy-Org/stable-diffusion-1.5/resolve/9cfd069101959ca3828bf9c04a4419870832b74f/v1-5-pruned-emaonly-fp16.safetensors",
+            bytes: 2_132_696_762,
+            hash: Hash::Sha256("e9476a13728cd75d8279f6ec8bad753a66a1957ca375a1464dc63b37db6e3916"),
+            take: Take::File("v1-5-pruned-emaonly-fp16.safetensors"),
+        }],
+        main: "v1-5-pruned-emaonly-fp16.safetensors",
+        needs: Some(SD15_SHAPE),
+    },
+    Item {
+        id: SD15_SHAPE,
+        kind: Kind::Draw,
+        name: "ControlNet Depth 1.5",
+        version: "1.1",
+        license: "Open RAIL",
+        source: "https://huggingface.co/lllyasviel/ControlNet-v1-1",
+        files: &[Fetch {
+            url: "https://huggingface.co/comfyanonymous/ControlNet-v1-1_fp16_safetensors/resolve/ab830a51c5c573a5b85bfdbaa3ae0ab7e1baf5f7/control_v11f1p_sd15_depth_fp16.safetensors",
+            bytes: 722_601_100,
+            hash: Hash::Sha256("1c4a79aa52fb63f607cb9ff479ea5aa1923b6ceb21267bd14b69bd05d7b617be"),
+            take: Take::File("control_v11f1p_sd15_depth_fp16.safetensors"),
+        }],
+        main: "control_v11f1p_sd15_depth_fp16.safetensors",
         needs: None,
     },
 ];

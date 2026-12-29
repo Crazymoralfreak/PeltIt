@@ -153,6 +153,7 @@ pub enum News {
     Installed(&'static str, Result<(), peltit_ai::Fault>),
     Removed(Result<(), peltit_ai::Fault>),
     Enlarged(crate::enlarge_tool::Told),
+    Described(crate::describe_card::Told),
     /// What an answer of the assistant has to say, by its number.
     Chat(u64, crate::assistant::Told),
     Setup(crate::assistant_setup::SetupNews),
@@ -440,6 +441,7 @@ impl PeltItApp {
                 News::Kept(result) => self.recipe_kept(ctx, result),
                 News::Installed(id, done) => self.installed(id, done),
                 News::Removed(done) => self.removed(done),
+                News::Described(told) => self.describe_told(ctx, told),
                 News::Enlarged(told) => self.enlarge_told(ctx, told),
                 News::Chat(number, told) => self.chat_told(number, told),
                 News::Setup(news) => self.take_setup(ctx, news),

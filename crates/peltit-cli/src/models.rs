@@ -16,7 +16,10 @@ use crate::work::told;
 use crate::{ModelAction, ModelsArgs, Result, Screen, UpscaleArgs, wrong};
 
 pub(crate) fn ai(paths: &Paths) -> Arc<Ai> {
-    Arc::new(Ai::new(paths.models_dir()))
+    let ai = Ai::new(paths.models_dir());
+    ai.store
+        .choose(peltit_settings::load(&paths.settings_file()).0.models);
+    Arc::new(ai)
 }
 
 fn megabytes(bytes: u64) -> String {

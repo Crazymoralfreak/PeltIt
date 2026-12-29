@@ -62,3 +62,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), ver
 - A brush editor and brush sets in `.peltbrush` files; pictures become shapes of brushes.
 - A guided tour and a help article on painting.
 - Installers, portable archives, SBOM and `latest.json` are built by the release workflow.
+- Texture by description: ComfyUI draws the model from all sides, and the pictures become a layer of their own that the brush can correct. A single place can be drawn from a chosen angle, and where the pictures disagree can be shown.
+- PeltIt finds ComfyUI on the computer, starts and stops it, and on Windows can download it with its models. The size, licence and free space are shown first. An address on another computer works only with your permission.
+- The download folder can be chosen, also one shared with ComfyUI or PixelIt: files that are there are neither downloaded again nor deleted.

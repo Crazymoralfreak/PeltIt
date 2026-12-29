@@ -3,7 +3,7 @@
 //! The page of the neural networks: what can be downloaded, how large it
 //! is, by which licence, and what it is good for.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -40,6 +40,8 @@ pub struct Networks {
     pub can: bool,
     /// What is there; looked up again after each change only.
     pub there: BTreeSet<&'static str>,
+    /// How much of the disk the large ones need, and how much is free.
+    rooms: BTreeMap<&'static str, (u64, Option<u64>)>,
     download: Option<Download>,
     /// Why the last download of an item failed.
     failed: Option<(&'static str, Fault)>,
@@ -51,6 +53,7 @@ impl Networks {
             ai,
             can,
             there: BTreeSet::new(),
+            rooms: BTreeMap::new(),
             download: None,
             failed: None,
         };
@@ -61,6 +64,8 @@ impl Networks {
     pub fn look(&mut self) {
         let all = catalog::ITEMS.iter().map(|i| i.id);
         self.there = all.filter(|id| self.ai.store.has(id)).collect();
+        let large = catalog::ITEMS.iter().filter(|i| is_large(i));
+        self.rooms = large.map(|i| (i.id, self.ai.store.room(i))).collect();
     }
 
     /// Whether an item and all it needs are there.
@@ -71,6 +76,27 @@ impl Networks {
     }
 }
 
+/// What ComfyUI is and needs takes gigabytes.
+fn is_large(item: &Item) -> bool {
+    matches!(item.kind, catalog::Kind::Program | catalog::Kind::Draw)
+}
+
+/// Whether a ready ComfyUI is for the graphics card called `graphics`.
+fn suits(item: &Item, graphics: Option<&str>) -> bool {
+    let name = graphics.unwrap_or_default().to_lowercase();
+    let has = |words: &[&str]| words.iter().any(|w| name.contains(w));
+    let own = if has(&["nvidia", "geforce"]) {
+        Some(0)
+    } else if has(&["amd", "radeon"]) {
+        Some(1)
+    } else if has(&["intel"]) {
+        Some(2)
+    } else {
+        None
+    };
+    own.is_none_or(|i: usize| catalog::COMFY[i] == item.id)
+}
+
 /// A name for what is missing, and the next step.
 pub fn fault_text(fault: &Fault, tr: &Localizer) -> String {
     match fault {
@@ -78,6 +104,10 @@ pub fn fault_text(fault: &Fault, tr: &Localizer) -> String {
         Fault::Network(reason) => tr.tr_args("ai-fault-network", &[("reason", reason)]),
         Fault::Damaged => tr.tr("ai-fault-damaged"),
         Fault::Disk(reason) => tr.tr_args("write-failed", &[("reason", reason)]),
+        Fault::Room(needed, free) => {
+            let (needed, free) = (megabytes(*needed, tr), megabytes(*free, tr));
+            tr.tr_args("ai-fault-room", &[("needed", &needed), ("free", &free)])
+        }
         Fault::Helper(reason) => tr.tr_args("ai-fault-helper", &[("reason", reason)]),
         Fault::Model(reason) => tr.tr_args("ai-fault-model", &[("reason", reason)]),
         Fault::TooLarge => tr.tr("ai-fault-large"),
@@ -92,6 +122,10 @@ pub fn missing_text(id: &str, tr: &Localizer) -> String {
 
 pub fn megabytes(bytes: u64, tr: &Localizer) -> String {
     let count = bytes as f64 / 1e6;
+    if count >= 1000.0 {
+        let count = format!("{:.1}", count / 1e3);
+        return tr.tr_args("ai-gigabytes", &[("count", &count)]);
+    }
     let count = if count < 10.0 {
         format!("{count:.1}")
     } else {
@@ -105,6 +139,10 @@ fn about_key(item: &Item) -> &'static str {
         catalog::FAST => "ai-fast-about",
         catalog::FINE => "ai-fine-about",
         catalog::OIDN => "ai-oidn-about",
+        catalog::SDXL => "ai-sdxl-about",
+        catalog::SD15 => "ai-sd15-about",
+        catalog::SDXL_SHAPE | catalog::SD15_SHAPE => "ai-shape-about",
+        _ if item.kind == catalog::Kind::Program => "ai-comfy-about",
         _ => "ai-runtime-about",
     }
 }
@@ -174,6 +212,8 @@ fn line(ui: &mut Ui, own: &Networks, item: &'static Item, tr: &Localizer) -> Opt
             };
             if !item.is_offered() {
                 controls::hint(ui, &tr.tr("ai-not-here"));
+            } else if own.ready(item.id) && !own.ai.store.is_own(item) {
+                controls::hint(ui, &tr.tr("ai-of-others"));
             } else if own.ready(item.id) {
                 let text = tr.tr("ai-remove");
                 if named(ui, text, Icon::TRASH, Kind::Ghost).clicked() {
@@ -186,6 +226,11 @@ fn line(ui: &mut Ui, own: &Networks, item: &'static Item, tr: &Localizer) -> Opt
                     act = Some(Act::Install(item));
                 }
                 let needs = item.needs.filter(|n| !own.there.contains(n));
+                if let Some((needed, Some(free))) = own.rooms.get(item.id) {
+                    let (needed, free) = (megabytes(*needed, tr), megabytes(*free, tr));
+                    let args = [("needed", needed.as_str()), ("free", free.as_str())];
+                    controls::hint(ui, &tr.tr_args("ai-room", &args));
+                }
                 if let Some(needs) = needs.and_then(catalog::find) {
                     let args = [("name", needs.name), ("license", needs.license)];
                     controls::hint(ui, &tr.tr_args("ai-with", &args));
@@ -197,6 +242,46 @@ fn line(ui: &mut Ui, own: &Networks, item: &'static Item, tr: &Localizer) -> Opt
 }
 
 impl PeltItApp {
+    /// Where downloads go: true asks for another folder, false for that of
+    /// PeltIt.
+    fn folder_row(&self, ui: &mut Ui) -> Option<bool> {
+        let tr = &self.tr;
+        let mut wanted = None;
+        row(ui, |ui| {
+            let roots = self.networks.ai.store.roots();
+            let path = roots.first().map(|r| r.display().to_string());
+            controls::hint(ui, &tr.tr("ai-folder"));
+            ui.add(egui::Label::new(path.unwrap_or_default()).truncate());
+            let free = self.networks.can && self.networks.download.is_none();
+            ui.add_enabled_ui(free, |ui| {
+                let change = Button::new(tr.tr("ai-folder-change")).icon(Icon::FOLDER);
+                if ui.add(change).clicked() {
+                    wanted = Some(true);
+                }
+                let back = tr.tr("ai-folder-back");
+                if self.settings.models.is_some()
+                    && controls::icon_button(ui, Icon::UNDO, &back, false).clicked()
+                {
+                    wanted = Some(false);
+                }
+            });
+        });
+        controls::hint(ui, &tr.tr("ai-folder-hint"));
+        wanted
+    }
+
+    pub(crate) fn models_folder(&mut self, folder: Option<std::path::PathBuf>) {
+        if self.networks.download.is_some() {
+            return;
+        }
+        self.networks.ai.store.choose(folder.clone());
+        self.settings.models = folder;
+        self.networks.failed = None;
+        self.networks.look();
+        self.asset.bake.can_clean = self.networks.ready(catalog::OIDN);
+        self.describe.forget();
+    }
+
     fn install(&mut self, ctx: &egui::Context, item: &'static Item) {
         self.networks.failed = None;
         let download = Download {
@@ -225,6 +310,13 @@ impl PeltItApp {
     }
 
     pub(crate) fn installed(&mut self, id: &'static str, done: Result<(), Fault>) {
+        if done.is_ok() && catalog::find(id).is_some_and(is_large) {
+            // What runs does not know of new files.
+            if !self.describe.busy() {
+                self.stop_comfy();
+            }
+            self.describe.forget();
+        }
         self.networks.download.take_if(|d| d.id == id);
         self.networks.look();
         self.asset.bake.can_clean = self.networks.ready(catalog::OIDN);
@@ -247,10 +339,11 @@ impl PeltItApp {
     pub(crate) fn ai_page(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         pages::header(ui, &self.tr.tr("page-ai"));
-        let (mut act, mut tool) = (None, false);
+        let (mut act, mut tool, mut folder) = (None, false, None);
         pages::column(ui, |ui| {
             let tr = &self.tr;
             controls::hint(ui, &tr.tr("ai-hint"));
+            folder = self.folder_row(ui);
             for (title, kinds) in [
                 (
                     tr.tr("ai-larger"),
@@ -281,7 +374,38 @@ impl PeltItApp {
                     }
                 });
             }
+            controls::card(ui, &tr.tr("ai-describe"), |ui| {
+                ui.spacing_mut().item_spacing.y = 12.0;
+                controls::hint(ui, &tr.tr("ai-describe-hint"));
+                self.describe.state(ui, tr);
+                self.describe.address(ui, &mut self.asset.ask, tr);
+                let own = &self.networks;
+                let shown = |i: &&Item| match i.kind {
+                    catalog::Kind::Draw => true,
+                    // One is enough, and only that for this graphics card.
+                    catalog::Kind::Program => {
+                        let mine = own.there.contains(i.id);
+                        let fits = i.is_offered() && suits(i, self.graphics.as_deref());
+                        mine || fits && !self.describe.has_place()
+                    }
+                    _ => false,
+                };
+                for item in catalog::ITEMS.iter().filter(shown) {
+                    ui.separator();
+                    if self.describe.has(item) && !own.there.contains(item.id) {
+                        controls::heading(ui, item.name, 14.0);
+                        controls::hint(ui, &tr.tr("comfy-has"));
+                    } else {
+                        act = line(ui, own, item, tr).or(act.take());
+                    }
+                }
+            });
         });
+        match folder {
+            Some(true) => self.asset.ask = Some(Ask::ModelsFolder),
+            Some(false) => self.models_folder(None),
+            None => {}
+        }
         if tool {
             self.asset.ask = Some(Ask::Enlarge);
         }
@@ -294,7 +418,15 @@ impl PeltItApp {
                 }
             }
             Some(Act::Install(item)) => self.install(&ctx, item),
+            Some(Act::Remove(item)) if is_large(item) && self.describe.busy() => {
+                let text = self.tr.tr("comfy-busy");
+                self.say(Level::Warning, text);
+            }
             Some(Act::Remove(item)) => {
+                if is_large(item) {
+                    self.stop_comfy();
+                    self.describe.forget();
+                }
                 let ai = Arc::clone(&self.networks.ai);
                 // Until it is gone nothing else may be done with it.
                 self.networks.there.remove(item.id);
