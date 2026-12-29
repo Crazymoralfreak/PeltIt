@@ -15,6 +15,7 @@ mod canvas;
 mod describe_card;
 mod dress;
 mod enlarge_tool;
+mod examples;
 mod export;
 mod export_dialog;
 mod flow;
@@ -44,6 +45,7 @@ mod sample;
 mod saver;
 mod shelf;
 mod shelf_dialogs;
+mod show_dialog;
 mod toast;
 mod touch_up;
 mod tour;
@@ -171,6 +173,7 @@ struct PeltItApp {
     brushes: brushes::Brushes,
     normals: Option<normal_tool::NormalTool>,
     enlarge: Option<enlarge_tool::EnlargeTool>,
+    showing: Option<show_dialog::Showing>,
     describe: describe_card::Describe,
     /// The live link with Blender.
     link: link::Blender,
@@ -238,6 +241,7 @@ impl PeltItApp {
             brushes: brushes::Brushes::default(),
             normals: None,
             enlarge: None,
+            showing: None,
             describe: describe_card::Describe::new(),
             link: link::Blender::default(),
             touch_up: touch_up::TouchUp::default(),
@@ -309,6 +313,7 @@ impl PeltItApp {
         self.tend_assistant();
         self.tend_describe(&ctx);
         self.tend_link(&ctx);
+        self.tend_examples(&ctx);
         self.tend_touch(&ctx);
         if std::mem::take(&mut self.asset.to_ai) {
             self.page = Page::Ai;
@@ -333,6 +338,7 @@ impl PeltItApp {
         self.project_dialogs(&ctx);
         self.recipe_dialogs(&ctx);
         self.export_dialog(&ctx);
+        self.show_dialog(&ctx);
         self.overwrite_dialog(&ctx);
         self.shelf_dialogs(&ctx);
         self.brush_dialog(&ctx);

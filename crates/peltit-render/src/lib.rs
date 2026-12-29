@@ -8,6 +8,8 @@ mod light;
 mod surface;
 mod viewport;
 
+pub use egui_wgpu::wgpu;
+
 pub use camera::{Camera, StandardView};
 pub use light::Place;
 pub use surface::{Hit, Surface, pick};

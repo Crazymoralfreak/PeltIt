@@ -69,7 +69,7 @@ fn shading_key(shading: Shading) -> &'static str {
     }
 }
 
-fn view_key(view: StandardView) -> &'static str {
+pub fn view_key(view: StandardView) -> &'static str {
     match view {
         StandardView::Front => "view-front",
         StandardView::Back => "view-back",
@@ -197,6 +197,7 @@ impl View3d {
                 place: self.place,
                 turn: self.turn,
                 split: self.split,
+                clear: false,
             },
             size: [rect.width(), rect.height()].map(|s| (s * scale).round().max(1.0) as u32),
             pixels_per_point: scale,
@@ -264,7 +265,7 @@ impl View3d {
     }
 }
 
-fn place_key(place: peltit_render::Place) -> &'static str {
+pub fn place_key(place: peltit_render::Place) -> &'static str {
     use peltit_render::Place;
     match place {
         Place::Studio => "light-studio",

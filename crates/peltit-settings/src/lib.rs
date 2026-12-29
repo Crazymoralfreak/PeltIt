@@ -81,6 +81,11 @@ impl Paths {
         self.data.join("materials")
     }
 
+    /// The models of the examples, once they were opened.
+    pub fn examples_dir(&self) -> PathBuf {
+        self.data.join("examples")
+    }
+
     /// The saved recipes.
     pub fn recipes_dir(&self) -> PathBuf {
         self.data.join("recipes")
@@ -194,6 +199,7 @@ pub struct Settings {
     /// Where PixelIt is, if the user has shown it.
     pub pixelit: Option<PathBuf>,
     pub link: Link,
+    pub show: Show,
     pub agents: Agents,
     pub chat: Chat,
     pub comfy: Comfy,
@@ -218,6 +224,98 @@ impl Default for Link {
         Self {
             on: false,
             rebake: true,
+        }
+    }
+}
+
+/// What is made of the model to be shown to others.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShowWhat {
+    /// One picture.
+    Picture,
+    /// A picture from every side.
+    Sides,
+    /// The model turns around once.
+    #[default]
+    Turn,
+}
+
+/// The file of a turning model.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShowFile {
+    #[default]
+    Gif,
+    Mp4,
+    /// A PNG for every frame.
+    Frames,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShowDress {
+    /// Clay for a model without materials.
+    #[default]
+    Material,
+    Clay,
+    Wires,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShowBack {
+    /// From the first colour above to the second below.
+    #[default]
+    Shades,
+    /// The first colour.
+    Plain,
+    Clear,
+}
+
+/// How the model is shown in pictures and films. What a hand-edited file
+/// may have wrong is brought into its bounds where it is used.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Show {
+    pub what: ShowWhat,
+    pub file: ShowFile,
+    pub dress: ShowDress,
+    pub width: u32,
+    pub height: u32,
+    pub back: ShowBack,
+    pub colours: [[u8; 3]; 2],
+    /// The shadow on the ground, per cent.
+    pub shadow: u32,
+    /// The whole model in every picture; else as near as in the 3D view.
+    pub whole: bool,
+    /// The space around the model, per cent of the picture.
+    pub margin: u32,
+    pub seconds: u32,
+    /// Frames in a second.
+    pub rate: u32,
+    pub clockwise: bool,
+    /// The light goes around, the model stands.
+    pub light: bool,
+}
+
+impl Default for Show {
+    fn default() -> Self {
+        Self {
+            what: ShowWhat::default(),
+            file: ShowFile::default(),
+            dress: ShowDress::default(),
+            width: 640,
+            height: 640,
+            back: ShowBack::default(),
+            colours: [[74, 80, 92], [24, 26, 31]],
+            shadow: 60,
+            whole: true,
+            margin: 8,
+            seconds: 5,
+            rate: 20,
+            clockwise: false,
+            light: false,
         }
     }
 }
@@ -324,6 +422,7 @@ impl Default for Settings {
             substance: None,
             pixelit: None,
             link: Link::default(),
+            show: Show::default(),
             agents: Agents::default(),
             chat: Chat::default(),
             comfy: Comfy::default(),

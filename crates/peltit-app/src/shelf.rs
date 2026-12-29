@@ -129,7 +129,7 @@ impl Default for Shelf {
     }
 }
 
-fn builtin_key(which: Builtin) -> &'static str {
+pub fn builtin_key(which: Builtin) -> &'static str {
     match which {
         Builtin::Steel => "sample-steel",
         Builtin::Brushed => "sample-brushed",

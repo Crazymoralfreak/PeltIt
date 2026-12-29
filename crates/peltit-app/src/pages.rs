@@ -71,6 +71,7 @@ impl PeltItApp {
         let title = self.tr.tr("page-asset");
         header_with(ui, &title, |ui| {
             self.export_button(ui);
+            self.show_button(ui);
             self.bake_buttons(ui);
             self.layout_menu(ui);
             let open = Button::new(self.tr.tr("model-open")).icon(Icon::IMPORT);

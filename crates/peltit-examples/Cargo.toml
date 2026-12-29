@@ -1,0 +1,26 @@
+[package]
+name = "peltit-examples"
+description = "Assets to learn on, made by formulas"
+version.workspace = true
+authors.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+glam = "0.34.4"
+peltit-bake = { path = "../peltit-bake" }
+peltit-graph = { path = "../peltit-graph" }
+peltit-material = { path = "../peltit-material" }
+peltit-mesh = { path = "../peltit-mesh" }
+peltit-project = { path = "../peltit-project" }
+peltit-uv = { path = "../peltit-uv" }
+rayon = "1.12.0"
+
+[dev-dependencies]
+tempfile = "3.27.0"

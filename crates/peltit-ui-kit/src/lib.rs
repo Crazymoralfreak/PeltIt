@@ -92,6 +92,25 @@ pub struct ViewportPalette {
     pub selection: Color32,
 }
 
+impl ViewportPalette {
+    /// For pictures of a model: they look the same in every theme.
+    pub const PICTURE: Self = {
+        let grey = Color32::from_gray(128);
+        Self {
+            background_top: grey,
+            background_bottom: grey,
+            grid_minor: grey,
+            grid_major: grey,
+            axis_x: grey,
+            axis_y: grey,
+            axis_z: grey,
+            edges: Color32::from_gray(28),
+            faces: grey,
+            selection: grey,
+        }
+    };
+}
+
 /// Minimal contrast of the major grid lines with the background; the minor
 /// lines are only a hint and have no minimum.
 pub const GRID_CONTRAST: f32 = 1.6;

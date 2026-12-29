@@ -29,45 +29,43 @@ impl PeltItApp {
     pub(crate) fn help_page(&mut self, ui: &mut Ui) {
         let mut tour = None;
         pages::header_with(ui, &self.tr.tr("page-help"), |ui| {
-            let button = Button::new(self.tr.tr("tour-start"))
+            let button = Button::new(self.tr.tr("tour-start-first"))
                 .icon(Icon::PLAY)
                 .kind(Kind::Primary);
             if ui.add(button).clicked() {
-                tour = Some(Course::Window);
+                tour = Some(Course::First);
             }
-            let button = Button::new(self.tr.tr("tour-start-import")).icon(Icon::PLAY);
-            if ui.add(button).clicked() {
-                tour = Some(Course::Import);
-            }
-            let button = Button::new(self.tr.tr("tour-start-uv")).icon(Icon::PLAY);
-            if ui.add(button).clicked() {
-                tour = Some(Course::Uv);
-            }
-            let button = Button::new(self.tr.tr("tour-start-bake")).icon(Icon::PLAY);
-            if ui.add(button).clicked() {
-                tour = Some(Course::Bake);
-            }
-            let button = Button::new(self.tr.tr("tour-start-material")).icon(Icon::PLAY);
-            if ui.add(button).clicked() {
-                tour = Some(Course::Material);
-            }
-            let button = Button::new(self.tr.tr("tour-start-paint")).icon(Icon::PLAY);
-            if ui.add(button).clicked() {
-                tour = Some(Course::Paint);
-            }
-            let button = Button::new(self.tr.tr("tour-start-export")).icon(Icon::PLAY);
-            if ui.add(button).clicked() {
-                tour = Some(Course::Export);
-            }
-            let button = Button::new(self.tr.tr("tour-start-pipeline")).icon(Icon::PLAY);
-            // It runs a pipeline of its own.
-            if ui.add_enabled(!self.runs.busy(), button).clicked() {
-                tour = Some(Course::Pipeline);
-            }
-            let button = Button::new(self.tr.tr("tour-start-assistant")).icon(Icon::PLAY);
-            if ui.add_enabled(!self.assistant.busy(), button).clicked() {
-                tour = Some(Course::Assistant);
-            }
+            let button = Button::new(self.tr.tr("tours")).icon(Icon::DOWN);
+            let button = ui.add(button);
+            egui::Popup::menu(&button).show(|ui| {
+                ui.set_width(300.0);
+                for (course, name) in [
+                    (Course::First, self.tr.tr("tour-start-first")),
+                    (Course::Window, self.tr.tr("tour-start")),
+                    (Course::Import, self.tr.tr("tour-start-import")),
+                    (Course::Uv, self.tr.tr("tour-start-uv")),
+                    (Course::Bake, self.tr.tr("tour-start-bake")),
+                    (Course::Material, self.tr.tr("tour-start-material")),
+                    (Course::Paint, self.tr.tr("tour-start-paint")),
+                    (Course::Export, self.tr.tr("tour-start-export")),
+                    (Course::Pipeline, self.tr.tr("tour-start-pipeline")),
+                    (Course::Assistant, self.tr.tr("tour-start-assistant")),
+                ] {
+                    // Some run what only one can run at a time.
+                    let free = match course {
+                        Course::Pipeline => !self.runs.busy(),
+                        Course::Assistant => !self.assistant.busy(),
+                        _ => true,
+                    };
+                    let passed = self.settings.tours.get(course.id());
+                    let passed = passed.is_some_and(|t| t.passed);
+                    ui.add_enabled_ui(free, |ui| {
+                        if controls::menu_item(ui, &name, passed).clicked() {
+                            tour = Some(course);
+                        }
+                    });
+                }
+            });
         });
         let lang = match self.tr.language() {
             Language::Russian => Lang::Ru,

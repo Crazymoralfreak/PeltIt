@@ -59,6 +59,9 @@ pub struct Look {
     pub turn: f32,
     /// Left of this share of the width the model is drawn as clay.
     pub split: Option<f32>,
+    /// No background: nothing is seen where the model is not, and colours
+    /// are multiplied by how much of a pixel it covers.
+    pub clear: bool,
 }
 
 /// All that a frame depends on; the same view is not drawn twice.
@@ -170,6 +173,11 @@ impl Skin {
 
     pub fn size(&self) -> u32 {
         self.size
+    }
+
+    /// How many images it has, see [`Viewport::fits_skin`].
+    pub fn images(&self) -> u32 {
+        self.tiles.len() as u32
     }
 
     pub fn number(&self) -> u64 {
@@ -684,7 +692,7 @@ impl Viewport {
                     depth_slice: None,
                     resolve_target: Some(&target.drawn),
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
                         store: wgpu::StoreOp::Discard,
                     },
                 })],
@@ -699,8 +707,10 @@ impl Viewport {
                 ..Default::default()
             });
             pass.set_bind_group(0, &self.group, &[]);
-            pass.set_pipeline(&self.background);
-            pass.draw(0..3, 0..1);
+            if !view.look.clear {
+                pass.set_pipeline(&self.background);
+                pass.draw(0..3, 0..1);
+            }
             if let Some(b) = &self.buffers {
                 pass.set_vertex_buffer(0, b.vertices.slice(..));
                 elements(&mut pass, &self.mesh, &b.indices);

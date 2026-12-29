@@ -153,6 +153,9 @@ pub enum News {
     Installed(&'static str, Result<(), peltit_ai::Fault>),
     Removed(Result<(), peltit_ai::Fault>),
     Enlarged(crate::enlarge_tool::Told),
+    Show(u64, crate::show_dialog::Told),
+    /// The files of an example are there, or they are not.
+    Example(peltit_examples::Example, Result<(), String>),
     Described(crate::describe_card::Told),
     Link(crate::link::Told),
     Touch(crate::touch_up::Told),
@@ -447,6 +450,8 @@ impl PeltItApp {
                 News::Link(told) => self.link_told(ctx, told),
                 News::Touch(told) => self.touch_told(ctx, told),
                 News::Enlarged(told) => self.enlarge_told(ctx, told),
+                News::Example(which, made) => self.example_told(ctx, which, made),
+                News::Show(number, told) => self.show_told(ctx, number, told),
                 News::Chat(number, told) => self.chat_told(number, told),
                 News::Setup(news) => self.take_setup(ctx, news),
             }

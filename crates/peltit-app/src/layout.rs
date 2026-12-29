@@ -291,10 +291,17 @@ impl TabViewer for Viewer<'_> {
             _ => {}
         }
         let (title, next) = tab.empty_keys();
-        empty(ui, tab.icon(), &self.tr.tr(title), &self.tr.tr(next));
+        let more = if *tab == Panel::View && !started {
+            230.0
+        } else {
+            0.0
+        };
+        empty(ui, tab.icon(), &self.tr.tr(title), &self.tr.tr(next), more);
         if *tab == Panel::View && !started {
             ui.add_space(12.0);
             ui.vertical_centered(|ui| crate::link::button(ui, self.asset, self.tr));
+            ui.add_space(12.0);
+            crate::examples::cards(ui, self.asset, self.tr);
         }
     }
 
@@ -308,11 +315,12 @@ impl TabViewer for Viewer<'_> {
 }
 
 /// A place with nothing in it yet: what will be here and what to do.
-fn empty(ui: &mut Ui, icon: Icon, title: &str, next: &str) {
+/// `more`: the height of what comes below it.
+fn empty(ui: &mut Ui, icon: Icon, title: &str, next: &str, more: f32) {
     let p = controls::palette(ui);
     let room = ui.available_rect_before_wrap();
     ui.vertical_centered(|ui| {
-        ui.add_space(((room.height() - 170.0) / 2.0).max(12.0));
+        ui.add_space(((room.height() - 170.0 - more) / 2.0).max(12.0));
         let (circle, _) = ui.allocate_exact_size(vec2(72.0, 72.0), egui::Sense::hover());
         ui.painter()
             .circle_filled(circle.center(), 36.0, p.soft(p.accent));

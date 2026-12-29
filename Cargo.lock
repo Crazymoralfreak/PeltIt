@@ -4297,6 +4297,7 @@ dependencies = [
  "peltit-ai",
  "peltit-bake",
  "peltit-engines",
+ "peltit-examples",
  "peltit-graph",
  "peltit-help",
  "peltit-i18n",
@@ -4310,6 +4311,7 @@ dependencies = [
  "peltit-render",
  "peltit-secrets",
  "peltit-settings",
+ "peltit-show",
  "peltit-system",
  "peltit-texture",
  "peltit-tools",
@@ -4380,6 +4382,21 @@ dependencies = [
  "serde_json",
  "tempfile",
  "toml",
+]
+
+[[package]]
+name = "peltit-examples"
+version = "0.0.1"
+dependencies = [
+ "glam 0.34.4",
+ "peltit-bake",
+ "peltit-graph",
+ "peltit-material",
+ "peltit-mesh",
+ "peltit-project",
+ "peltit-uv",
+ "rayon",
+ "tempfile",
 ]
 
 [[package]]
@@ -4574,6 +4591,29 @@ dependencies = [
  "serde",
  "tempfile",
  "toml",
+]
+
+[[package]]
+name = "peltit-show"
+version = "0.0.1"
+dependencies = [
+ "color_quant",
+ "gif",
+ "glam 0.34.4",
+ "libloading 0.9.1",
+ "peltit-examples",
+ "peltit-mesh",
+ "peltit-render",
+ "peltit-settings",
+ "peltit-texture",
+ "peltit-ui-kit",
+ "png",
+ "pollster",
+ "rayon",
+ "tempfile",
+ "thiserror 2.0.27",
+ "wgpu",
+ "windows 0.62.2",
 ]
 
 [[package]]

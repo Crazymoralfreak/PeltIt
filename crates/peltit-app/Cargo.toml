@@ -38,6 +38,8 @@ peltit-project = { path = "../peltit-project" }
 peltit-redact = { path = "../peltit-redact" }
 peltit-render = { path = "../peltit-render" }
 peltit-secrets = { path = "../peltit-secrets" }
+peltit-show = { path = "../peltit-show" }
+peltit-examples = { path = "../peltit-examples" }
 peltit-settings = { path = "../peltit-settings" }
 peltit-system = { path = "../peltit-system" }
 peltit-texture = { path = "../peltit-texture" }

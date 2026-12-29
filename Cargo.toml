@@ -29,6 +29,8 @@ debug = false
 # few cores of CI. Overflow checks and debug assertions stay on.
 [profile.dev.package.peltit-bake]
 opt-level = 2
+[profile.dev.package.peltit-examples]
+opt-level = 2
 [profile.dev.package.peltit-graph]
 opt-level = 2
 [profile.dev.package.peltit-material]
@@ -36,6 +38,12 @@ opt-level = 2
 [profile.dev.package.peltit-paint]
 opt-level = 2
 [profile.dev.package.peltit-render]
+opt-level = 2
+[profile.dev.package.peltit-show]
+opt-level = 2
+[profile.dev.package.color_quant]
+opt-level = 2
+[profile.dev.package.gif]
 opt-level = 2
 [profile.dev.package.rayon]
 opt-level = 2

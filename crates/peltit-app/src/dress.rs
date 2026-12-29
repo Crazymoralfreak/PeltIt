@@ -171,6 +171,30 @@ fn without_strokes(layer: &Worn) -> Worn {
     out
 }
 
+/// The surface and the images of the textures in their full size, or as
+/// large as a card is sure to hold.
+pub fn whole(
+    mut order: Order,
+    low: &Model,
+    bake: Option<&Finished>,
+    go_on: &dyn Fn() -> bool,
+) -> Result<(Arc<peltit_render::Surface>, Skin), Fault> {
+    let most = match tiles(&low.scene).last() {
+        None | Some(0) => 4096,
+        Some(1..=3) => 2048,
+        _ => 1024,
+    };
+    order.size = order.size.min(most);
+    let shop = &mut Workshop::default();
+    let done = make(&order, None, low, bake, None, shop, go_on)?;
+    // The maps want the tangents they were baked with.
+    let baked = bake.and_then(|b| b.models.first());
+    let model = done.model.as_ref().or(baked).unwrap_or(low);
+    let surface = Arc::clone(&model.surface);
+    let skin = Arc::into_inner(done.skin).ok_or(Fault::Internal)?;
+    Ok((surface, skin))
+}
+
 fn make(
     order: &Order,
     paint: Option<usize>,

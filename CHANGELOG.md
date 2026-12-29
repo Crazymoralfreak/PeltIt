@@ -67,3 +67,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), ver
 - The download folder can be chosen, also one shared with ComfyUI or PixelIt: files that are there are neither downloaded again nor deleted.
 - A live link with Blender 4.2 and newer: an add-on sends models and materials, and changes arrive while you edit. The UV, settings and materials stay, and the maps are baked again.
 - Maps open in PixelIt and come back to the model once they are saved there.
+- Showcase: a picture, all sides or a turning model as PNG, GIF or MP4, with a live preview, clay and wireframe, backgrounds, transparency and a soft shadow.
+- Three examples to open from the empty view: a crate, a shield and a lantern, with everything set up. They are made on the computer and free to use.
+- The tour “The first asset”: all the way from a model to the files for an engine. All tours are in one menu, and those passed are marked.

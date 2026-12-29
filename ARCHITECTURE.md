@@ -29,6 +29,8 @@ Rules that shape the code:
 | `peltit-material` | The library, `.peltmat`, folders of maps, MaterialX, glTF, Substance through the user's own tool; materials worn by a model |
 | `peltit-engines` | Presets of the engines as TOML, names of files, the scripts and materials the engines read |
 | `peltit-render` | The camera and the 3D view, drawn into a texture |
+| `peltit-show` | Pictures and turns of an asset as PNG, GIF and MP4, drawn by `peltit-render` |
+| `peltit-examples` | The example assets, made by code |
 | `peltit-ai` | The catalogue of networks, their download and check, the process that runs them, talking to a language model |
 | `peltit-worker` | That process: ONNX Runtime and Open Image Denoise. The same executable started with another argument |
 | `peltit-tools` | What an agent can do in PeltIt, its limits, the loop of the assistant, the saved chats |

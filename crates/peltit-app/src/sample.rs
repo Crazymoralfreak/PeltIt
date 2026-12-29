@@ -271,6 +271,21 @@ pub fn exported(render: Option<RenderState>, step: usize) -> Asset {
     asset
 }
 
+/// What `step` of the tour of the first asset finds if the ones before were
+/// not done: nothing at first, then the ball.
+pub fn first(render: Option<RenderState>, step: usize) -> Asset {
+    let mut asset = match step {
+        0 => Asset::default(),
+        1 | 2 => baked(render.clone(), 0),
+        3 => baked(render.clone(), 6),
+        _ => exported(render.clone(), 2),
+    };
+    asset.view.render = render;
+    asset.bake.brush = None;
+    asset.export.open = step == 5;
+    asset
+}
+
 /// The asset as `step` of the tour of the import finds it.
 pub fn asset(render: Option<RenderState>, step: usize) -> Asset {
     let mut asset = start(render, ball(ROWS, false));

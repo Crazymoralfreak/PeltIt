@@ -911,6 +911,7 @@ impl PeltItApp {
             | Ask::NormalAs
             | Ask::Enlarge
             | Ask::EnlargeAs
+            | Ask::ShowAs
             | Ask::MaterialAs
             | Ask::BatchFiles
             | Ask::BatchAssets

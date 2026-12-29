@@ -232,6 +232,8 @@ pub enum Ask {
     /// A texture to be made larger, and where to write it.
     Enlarge,
     EnlargeAs,
+    /// Where to write the picture or the film of the asset.
+    ShowAs,
     /// An image for a node, or for a new one on the canvas.
     NodeImage(Option<u32>),
     /// An image for a channel of the picked material on the model.
@@ -277,6 +279,9 @@ pub struct Asset {
     pub dress: Dress,
     pub paint: crate::paint::Painting,
     pub export: Export,
+    /// An example that is being made, and whether that is still to begin.
+    pub example: Option<peltit_examples::Example>,
+    pub example_asked: bool,
     pub ask: Option<Ask>,
     /// Another one for each project that is opened.
     pub era: u64,
@@ -308,6 +313,8 @@ impl Default for Asset {
             dress: Dress::default(),
             paint: Default::default(),
             export: Export::default(),
+            example: None,
+            example_asked: false,
             ask: None,
             era: 0,
             link: Default::default(),
@@ -814,6 +821,13 @@ impl PeltItApp {
                         None => {}
                     }
                 }
+                News::Picked(files, Ask::ShowAs) => {
+                    files
+                        .into_iter()
+                        .next()
+                        .into_iter()
+                        .for_each(|f| self.show_save(f));
+                }
                 News::Picked(files, Ask::Brushes) => self.brushes_picked(files),
                 News::Picked(files, Ask::BrushesAs) => {
                     files.iter().take(1).for_each(|f| self.brushes_save(f));
@@ -1148,6 +1162,7 @@ impl PeltItApp {
             Ask::MaterialAs
                 | Ask::NormalAs
                 | Ask::EnlargeAs
+                | Ask::ShowAs
                 | Ask::RecipeAs
                 | Ask::BrushesAs
                 | Ask::AddonAs
@@ -1157,6 +1172,12 @@ impl PeltItApp {
                     .set_title(self.tr.tr("link-addon-save"))
                     .set_file_name(crate::link::ADDON_FILE)
                     .add_filter("Blender", &["zip"])
+            } else if ask == Ask::ShowAs {
+                let (name, end) = self.show_name();
+                dialog
+                    .set_title(self.tr.tr("show-title"))
+                    .set_file_name(name)
+                    .add_filter(end.to_uppercase(), &[end])
             } else if ask == Ask::BrushesAs {
                 dialog
                     .set_title(self.tr.tr("shelf-export"))

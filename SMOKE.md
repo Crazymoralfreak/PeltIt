@@ -27,4 +27,6 @@ Manual checks before the release, on top of CI. Each stage of [docs/PLAN.md](doc
 - [ ] Claude Desktop works with the released program through `peltit mcp`, only in the opened folders.
 - [ ] The add-on is dropped into Blender 4.2 and the newest one on Windows, macOS and Linux; a model is sent, edited in the edit mode and updated; either program is restarted and they find each other.
 - [ ] A map is opened in PixelIt, changed and saved both ways; the model follows. Without PixelIt the window tells how to find it.
+- [ ] The tour “The first asset” is passed from the first start to the end with the mouse, with real dialogs.
+- [ ] A turn is saved as GIF and MP4 and plays in the usual players; on macOS and Linux MP4 is checked with ffmpeg and without it.
 - [ ] With a broken graphics driver the window opens with software rendering.

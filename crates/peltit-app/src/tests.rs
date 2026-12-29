@@ -18,6 +18,7 @@ mod linking;
 mod materials;
 mod networks;
 mod painting;
+mod showing;
 
 /// The whole window without a real one. Nothing is read from or written to
 /// the settings of the computer the tests run on.

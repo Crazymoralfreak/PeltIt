@@ -1,0 +1,46 @@
+[package]
+name = "peltit-show"
+description = "Pictures and films of a model, as PeltIt shows it to others"
+version.workspace = true
+authors.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+color_quant = "1.1.0"
+# Its own way to a palette makes one for each frame, and they flicker.
+gif = { version = "0.14.2", default-features = false, features = ["std", "raii_no_panic"] }
+glam = "0.34.4"
+peltit-render = { path = "../peltit-render" }
+peltit-settings = { path = "../peltit-settings" }
+peltit-texture = { path = "../peltit-texture" }
+peltit-ui-kit = { path = "../peltit-ui-kit" }
+png = "0.18.1"
+pollster = "1.0.3"
+rayon = "1.12.0"
+thiserror = "2"
+
+[target."cfg(windows)".dependencies]
+libloading = "0.9.1"
+windows = { version = "0.62.2", default-features = false, features = ["std", "Win32_Media_MediaFoundation", "Win32_System_Com"] }
+
+[dev-dependencies]
+peltit-examples = { path = "../peltit-examples" }
+peltit-mesh = { path = "../peltit-mesh" }
+tempfile = "3.27.0"
+
+# Without a window the tests bring the ways to the card themselves.
+[target.'cfg(windows)'.dev-dependencies]
+wgpu = { version = "30.0.2", default-features = false, features = ["dx12", "vulkan"] }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+wgpu = { version = "30.0.2", default-features = false, features = ["metal"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+wgpu = { version = "30.0.2", default-features = false, features = ["gles", "vulkan"] }

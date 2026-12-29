@@ -78,6 +78,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let view = View {
             camera,
             look: Look {
+                clear: false,
                 place: Default::default(),
                 turn: 0.0,
                 split: None,

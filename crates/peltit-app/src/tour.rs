@@ -18,6 +18,8 @@ const HINT_WIDTH: f32 = 300.0;
 /// The tours there are.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Course {
+    /// From a model to the files of an engine.
+    First,
     Window,
     Import,
     Uv,
@@ -33,6 +35,7 @@ impl Course {
     /// The name in the settings.
     pub fn id(self) -> &'static str {
         match self {
+            Course::First => "first",
             Course::Window => "window",
             Course::Import => "import",
             Course::Uv => "uv",
@@ -47,6 +50,7 @@ impl Course {
 
     fn steps(self) -> &'static [Step] {
         match self {
+            Course::First => &FIRST,
             Course::Window => &WINDOW,
             Course::Import => &IMPORT,
             Course::Uv => &UV,
@@ -108,6 +112,8 @@ pub enum Target {
     PaintPanel,
     Describe,
     Link,
+    Show,
+    Example,
 }
 
 /// What finishes a step.
@@ -157,6 +163,9 @@ enum Done {
     /// The change is in the project.
     ChangeAccepted,
     SetupOpened,
+    /// The models of an example are open.
+    ExampleOpened,
+    ShowOpened,
     /// There is nothing to do, only to read.
     Read,
 }
@@ -202,6 +211,27 @@ const fn on_asset(target: Target, done: Done) -> Step {
         target,
         page: Some(Page::Asset),
         done,
+    }
+}
+
+/// All of the way with one of the examples. Whoever skips a step goes on with
+/// the ball of the other tours.
+const FIRST: [Step; 7] = [
+    on_asset(Target::Example, Done::ExampleOpened),
+    on_asset(Target::Unwrap, Done::Unwrapped),
+    on_asset(Target::Bake, Done::Baked),
+    on_asset(Target::Shelf, Done::Dressed),
+    on_asset(Target::Export, Done::ExportOpened),
+    on_asset(Target::WriteAsset, Done::AssetAsked),
+    on_asset(Target::Show, Done::ShowOpened),
+];
+
+/// Where the panels are for a step of it.
+fn first_layout(step: usize) -> Preset {
+    match step {
+        0 | 1 => Preset::Uv,
+        3 => Preset::Materials,
+        _ => Preset::Baking,
     }
 }
 
@@ -362,6 +392,8 @@ impl Step {
             Target::PaintPanel => ("tour-layers", "tour-layers-text"),
             Target::Describe => ("tour-describe", "tour-describe-text"),
             Target::Link => ("tour-link", "tour-link-text"),
+            Target::Example => ("tour-example", "tour-example-text"),
+            Target::Show => ("tour-show", "tour-show-text"),
         }
     }
 }
@@ -475,6 +507,7 @@ impl PeltItApp {
         if course != Course::Window && jump {
             let render = self.asset.view.render.clone();
             let asset = match course {
+                Course::First => sample::first(render, step),
                 Course::Uv => sample::unwrapped(render, step),
                 Course::Bake => sample::baked(render, step),
                 Course::Material => sample::dressed(render, step),
@@ -511,6 +544,11 @@ impl PeltItApp {
                     _ => {}
                 }
             }
+        }
+        if course == Course::First {
+            self.layouts.choose(first_layout(step).id());
+            // The dialog of the step before.
+            self.asset.export.open &= next.target != Target::Show;
         }
         if let Some(page) = next.page {
             self.page = page;
@@ -553,7 +591,7 @@ impl PeltItApp {
                 ui.label(tr.tr("tour-offer-text"));
             },
             |ui| {
-                let yes = Button::new(tr.tr("tour-start")).kind(Kind::Primary);
+                let yes = Button::new(tr.tr("tour-start-first")).kind(Kind::Primary);
                 start = ui.add(yes).clicked();
                 later = ui.add(Button::new(tr.tr("tour-later"))).clicked();
             },
@@ -563,11 +601,11 @@ impl PeltItApp {
             // Not offered again; the help page has the button.
             self.settings
                 .tours
-                .entry(Course::Window.id().to_owned())
+                .entry(Course::First.id().to_owned())
                 .or_default();
         }
         if start {
-            self.start_tour(Course::Window);
+            self.start_tour(Course::First);
         }
     }
 
@@ -657,6 +695,13 @@ impl PeltItApp {
                 how.is_some_and(|b| b.size == LARGER) && !self.assistant.busy()
             }
             Done::SetupOpened => self.assistant.setup_open,
+            Done::ExampleOpened => {
+                asset.jobs.is_empty()
+                    && [Slot::Low, Slot::High]
+                        .iter()
+                        .all(|s| asset.model(*s).is_some())
+            }
+            Done::ShowOpened => self.showing.is_some(),
             Done::Read => false,
             Done::AssetAsked => asset.ask == Some(crate::asset::Ask::AssetFolder),
         };
