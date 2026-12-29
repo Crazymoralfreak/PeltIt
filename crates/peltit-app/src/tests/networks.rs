@@ -35,12 +35,13 @@ fn a_failed_download_tells_why_and_can_be_repeated() {
     let mut w = window_in(dir.path());
     w.state_mut().page = Page::Ai;
     let fault = Fault::Network("no route".into());
-    w.state_mut().installed(catalog::OIDN, Err(fault));
+    // Not every network is there for every system.
+    let item = catalog::ITEMS.iter().find(|i| i.is_offered()).unwrap();
+    w.state_mut().installed(item.id, Err(fault));
     w.run();
     assert!(w.query_all_by_label_contains("no route").next().is_some());
     let entry = w.state().journal.last().unwrap();
     assert_eq!(entry.event.level(), journal::Level::Error);
-    let item = catalog::find(catalog::OIDN).unwrap();
     let label = format!(": {}", item.name);
     let again = w.query_all_by_label_contains(&label);
     assert!(again.count() >= 2);

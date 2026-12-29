@@ -1525,7 +1525,8 @@ fn a_recipe_is_kept_and_used() {
     w.get_by_label("Name").type_text("Crates");
     w.run();
     w.get_by_label("Save").click();
-    w.run();
+    // The file is written aside; its message may come at any step.
+    w.run_steps(4);
     w.get_by_label("Recipes").click();
     until(&mut w, |a| a.recipes.entries.len() == 6);
     w.run_steps(3);
