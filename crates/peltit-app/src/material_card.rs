@@ -19,6 +19,7 @@ use peltit_ui_kit::controls::{self, Button, Kind, fold};
 use crate::asset::{Ask, Asset, file_name};
 use crate::dress::{fault_text, has_place, tidy};
 use crate::parameters::{choice, row};
+use crate::touch_up::{WHOLE, Wish, one_tile};
 use crate::tour::{self, Target};
 use crate::uv_card::{chooser, number};
 
@@ -60,13 +61,13 @@ pub fn slider(ui: &mut Ui, name: &str, value: &mut f32, range: RangeInclusive<f3
 }
 
 /// What fills `channel` directly.
-fn source(graph: &Graph, channel: Channel) -> Option<(u32, &Op)> {
+pub fn source(graph: &Graph, channel: Channel) -> Option<(u32, &Op)> {
     let from = graph.output(channel)?.inputs.first().copied().flatten()?;
     graph.node(from).map(|n| (n.id, &n.op))
 }
 
 /// Fills `channel` by `op`, in place of a plain value or image.
-fn fill(graph: &mut Graph, channel: Channel, op: Op) {
+pub fn fill(graph: &mut Graph, channel: Channel, op: Op) {
     let plain = source(graph, channel)
         .filter(|(_, op)| matches!(op, Op::Value { .. } | Op::Color { .. } | Op::Image { .. }))
         .map(|(id, _)| id);
@@ -345,6 +346,11 @@ fn channel_settings(
         }
         Some(Op::Image { path, kind }) => {
             controls::hint(ui, &file_name(&path)).on_hover_text(path.display().to_string());
+            let button = Button::new(tr.tr("touch-open")).icon(Icon::BRUSH);
+            let button = ui.add(button).on_hover_text(tr.tr("touch-open-hint"));
+            if button.clicked() {
+                asset.touch = Some(Wish::Image(channel));
+            }
             if channel == Channel::Normal {
                 let mut down = kind == ImageKind::NormalDx;
                 if controls::toggle(ui, &mut down, &tr.tr("channel-green-down")).changed() {
@@ -399,6 +405,20 @@ fn textures(ui: &mut Ui, asset: &mut Asset, tr: &Localizer) {
         if ui.add_enabled(any, button).clicked() {
             asset.look_into(ui.ctx());
         }
+        let button = Button::new(tr.tr("touch-whole")).icon(Icon::BRUSH);
+        let ready = one_tile(asset) && asset.worn().len() < Worn::MOST;
+        let button = ui.add_enabled(ready, button);
+        let button = button
+            .on_hover_text(tr.tr("touch-whole-hint"))
+            .on_disabled_hover_text(tr.tr("touch-whole-tiles"));
+        egui::Popup::menu(&button).show(|ui| {
+            ui.set_width(220.0);
+            for channel in WHOLE {
+                if controls::menu_item(ui, &channel_name(channel, tr), false).clicked() {
+                    asset.touch = Some(Wish::Whole(channel));
+                }
+            }
+        });
     });
     if how != before {
         asset.history.change(|p| p.set_textures(how));

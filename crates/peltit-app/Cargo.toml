@@ -29,6 +29,7 @@ peltit-engines = { path = "../peltit-engines" }
 peltit-i18n = { path = "../peltit-i18n" }
 peltit-graph = { path = "../peltit-graph" }
 peltit-help = { path = "../peltit-help" }
+peltit-live = { path = "../peltit-live" }
 peltit-mcp = { path = "../peltit-mcp" }
 peltit-material = { path = "../peltit-material" }
 peltit-mesh = { path = "../peltit-mesh" }
@@ -64,3 +65,4 @@ drag = "2.2.0"
 [dev-dependencies]
 egui_kittest = { version = "0.38.1", features = ["wgpu", "eframe"] }
 tempfile = "3.27.0"
+tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }

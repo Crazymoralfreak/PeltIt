@@ -444,6 +444,30 @@ impl Asset {
         }
     }
 
+    /// Whether there are maps or some are on the way, and if they are a draft.
+    pub fn had_maps(&self) -> Option<bool> {
+        let bake = &self.bake;
+        let job = bake.job.as_ref().map(|j| j.draft);
+        let done = bake.done.as_ref().map(|d| d.draft);
+        bake.asked.or(job).or(done)
+    }
+
+    /// Bakes a model that has changed as it was baked before; the view stays.
+    pub fn bake_again(&mut self, draft: bool) {
+        if self.history.now().bake().is_none() || !self.can_bake() {
+            return;
+        }
+        // Maps of the model as it was are let go now: later that would take
+        // the wish along.
+        let base = self.model(Slot::Low).map(|m| m.number);
+        if self.bake.done.as_ref().map(|d| d.base) != base {
+            self.bake.clear();
+        }
+        self.bake.cancel();
+        self.bake.trouble = None;
+        self.bake.asked = Some(draft);
+    }
+
     pub fn change_bake(&mut self, change: impl FnOnce(&mut Settings)) {
         let Some(mut how) = self.history.now().bake().cloned() else {
             return;
@@ -880,6 +904,8 @@ impl PeltItApp {
             | Ask::MaterialFolder
             | Ask::Photo
             | Ask::SubstanceTool
+            | Ask::PixelItTool
+            | Ask::AddonAs
             | Ask::NormalMap
             | Ask::NormalDetail
             | Ask::NormalAs

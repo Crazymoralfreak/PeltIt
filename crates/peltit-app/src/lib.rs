@@ -24,6 +24,7 @@ mod gallery;
 mod help;
 mod journal;
 mod layout;
+mod link;
 mod maps_view;
 mod material_card;
 mod measure;
@@ -44,6 +45,7 @@ mod saver;
 mod shelf;
 mod shelf_dialogs;
 mod toast;
+mod touch_up;
 mod tour;
 mod unpack;
 mod unwrap;
@@ -170,6 +172,10 @@ struct PeltItApp {
     normals: Option<normal_tool::NormalTool>,
     enlarge: Option<enlarge_tool::EnlargeTool>,
     describe: describe_card::Describe,
+    /// The live link with Blender.
+    link: link::Blender,
+    /// Maps that are open in PixelIt.
+    touch_up: touch_up::TouchUp,
     networks: ai_page::Networks,
     assistant: assistant::Assistant,
     layouts: layout::Layouts,
@@ -233,6 +239,8 @@ impl PeltItApp {
             normals: None,
             enlarge: None,
             describe: describe_card::Describe::new(),
+            link: link::Blender::default(),
+            touch_up: touch_up::TouchUp::default(),
             networks,
             assistant,
             layouts: layout::Layouts::default(),
@@ -300,6 +308,8 @@ impl PeltItApp {
         self.tend_runs(&ctx);
         self.tend_assistant();
         self.tend_describe(&ctx);
+        self.tend_link(&ctx);
+        self.tend_touch(&ctx);
         if std::mem::take(&mut self.asset.to_ai) {
             self.page = Page::Ai;
         }
@@ -329,6 +339,8 @@ impl PeltItApp {
         self.unpack_dialog(&ctx);
         self.normal_dialog(&ctx);
         self.enlarge_dialog(&ctx);
+        self.link_dialog(&ctx);
+        self.touch_dialog(&ctx);
         self.update_dialog(&ctx);
         self.tour_offer(&ctx);
         self.tour_overlay(&ctx);

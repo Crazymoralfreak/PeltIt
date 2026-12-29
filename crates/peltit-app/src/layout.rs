@@ -292,6 +292,10 @@ impl TabViewer for Viewer<'_> {
         }
         let (title, next) = tab.empty_keys();
         empty(ui, tab.icon(), &self.tr.tr(title), &self.tr.tr(next));
+        if *tab == Panel::View && !started {
+            ui.add_space(12.0);
+            ui.vertical_centered(|ui| crate::link::button(ui, self.asset, self.tr));
+        }
     }
 
     fn is_closeable(&self, tab: &Panel) -> bool {

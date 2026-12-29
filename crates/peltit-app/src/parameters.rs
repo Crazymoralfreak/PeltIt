@@ -167,6 +167,7 @@ fn models(ui: &mut Ui, asset: &mut Asset, tr: &Localizer) {
             });
         });
     }
+    ui.horizontal(|ui| crate::link::button(ui, asset, tr));
     if let Some(model) = asset.visible() {
         let scene = &model.scene;
         let sum = |f: fn(&peltit_mesh::Part) -> usize| scene.parts.iter().map(f).sum::<usize>();

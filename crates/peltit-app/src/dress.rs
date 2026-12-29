@@ -87,6 +87,8 @@ pub struct Dress {
     /// Where a node for an image goes on the canvas.
     pub image_at: [f32; 2],
     pub writing: bool,
+    /// Changes when an image of a layer was written anew.
+    pub files: u64,
     /// The look into the packed images, while it is open.
     pub unpack: Option<Unpack>,
     /// One to put into the library.
@@ -420,6 +422,7 @@ impl Asset {
             low: low.number,
             bake,
             size: if quick { most.min(QUICK) } else { most },
+            files: self.dress.files,
         };
         Some(Task { order, paint })
     }
@@ -609,21 +612,27 @@ impl Asset {
     }
 }
 
+impl Asset {
+    /// What the textures in their full size are made of.
+    pub fn whole_order(&self) -> Option<(Order, Model, Option<Arc<Finished>>)> {
+        let mut order = self.wanted()?.order;
+        let (low, how) = (self.low().cloned()?, self.history.now().textures());
+        let bake = self.fitting().cloned();
+        let baked = bake.as_ref().and_then(|b| b.baked(0));
+        order.size = how.size.or(baked.map(|b| b.settings.size)).unwrap_or(SHOWN);
+        order.bake = bake.as_ref().map(|b| (b.stamp, 0));
+        Some((order, low, bake))
+    }
+}
+
 impl PeltItApp {
     /// Counts the textures in their full size and writes them to `folder`.
     pub(crate) fn write_textures(&mut self, ctx: &egui::Context, folder: PathBuf, sure: bool) {
         let asset = &mut self.asset;
-        let Some(mut order) = asset.wanted().map(|t| t.order) else {
+        let Some((order, low, bake)) = asset.whole_order() else {
             return;
         };
-        let (Some(low), how) = (asset.low().cloned(), asset.history.now().textures()) else {
-            return;
-        };
-        let bake = asset.fitting().cloned();
-        let baked = bake.as_ref().and_then(|b| b.baked(0));
-        let size = how.size.or(baked.map(|b| b.settings.size));
-        order.size = size.unwrap_or(SHOWN);
-        order.bake = bake.as_ref().map(|b| (b.stamp, 0));
+        let how = asset.history.now().textures();
         let parts = parts(&order.layers, &how);
         let files = texture_files(&low.scene, &folder, &asset.maps_name(), &parts);
         if let Some(own) = own_file(files.iter(), &asset.read_files()) {

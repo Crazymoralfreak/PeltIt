@@ -36,7 +36,7 @@ const INSPECTOR: f32 = 240.0;
 const MOST: usize = 500;
 
 type Thumbs = Vec<(u32, Image)>;
-type Drawn = (Graph, Option<(u64, usize)>);
+type Drawn = (Graph, Option<(u64, usize)>, u64);
 
 /// The list of nodes to add, open at a place.
 struct AddList {
@@ -364,7 +364,7 @@ impl Flow {
         let bake = asset.fitting().cloned();
         let level = asset.bake.level;
         let stamp = bake.as_ref().map(|b| (b.stamp, b.owner(level)));
-        let wanted = (flat(graph), stamp);
+        let wanted = (flat(graph), stamp, asset.dress.files);
         if self.drawn.as_ref() == Some(&wanted) {
             return;
         }

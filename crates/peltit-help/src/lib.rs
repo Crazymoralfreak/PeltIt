@@ -40,6 +40,7 @@ pub const ARTICLES: &[Article] = &[
     article!("painting"),
     article!("export"),
     article!("pipeline"),
+    article!("link"),
     article!("networks"),
     article!("assistant"),
     article!("command-line"),

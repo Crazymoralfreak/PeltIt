@@ -4300,6 +4300,7 @@ dependencies = [
  "peltit-graph",
  "peltit-help",
  "peltit-i18n",
+ "peltit-live",
  "peltit-material",
  "peltit-mcp",
  "peltit-mesh",
@@ -4323,6 +4324,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "tungstenite",
  "zip",
 ]
 
@@ -4405,6 +4407,17 @@ dependencies = [
  "fluent-syntax",
  "sys-locale",
  "unic-langid",
+]
+
+[[package]]
+name = "peltit-live"
+version = "0.0.1"
+dependencies = [
+ "getrandom 0.4.4",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tungstenite",
 ]
 
 [[package]]

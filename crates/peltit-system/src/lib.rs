@@ -10,9 +10,11 @@
 //!   desktops report nothing and the program keeps its own choice.
 
 mod console;
+mod pixelit;
 mod search;
 
 pub use console::attach_console;
+pub use pixelit::{find_pixelit, open_with};
 pub use search::with_search_path;
 
 /// An sRGB colour without alpha.

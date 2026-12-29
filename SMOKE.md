@@ -25,4 +25,6 @@ Manual checks before the release, on top of CI. Each stage of [docs/PLAN.md](doc
 - [ ] Every network is downloaded, used and removed on Windows, macOS and Linux; a cut connection leaves nothing half done.
 - [ ] The assistant answers through Ollama and LM Studio, proposes a change and runs a pipeline; Stop ends it at once.
 - [ ] Claude Desktop works with the released program through `peltit mcp`, only in the opened folders.
+- [ ] The add-on is dropped into Blender 4.2 and the newest one on Windows, macOS and Linux; a model is sent, edited in the edit mode and updated; either program is restarted and they find each other.
+- [ ] A map is opened in PixelIt, changed and saved both ways; the model follows. Without PixelIt the window tells how to find it.
 - [ ] With a broken graphics driver the window opens with software rendering.

@@ -26,6 +26,8 @@ pub struct Order {
     /// The bake and the level whose maps are used.
     pub bake: Option<(u64, usize)>,
     pub size: u32,
+    /// Changes when a file that the layers read was written anew.
+    pub files: u64,
 }
 
 /// Why there are no maps.

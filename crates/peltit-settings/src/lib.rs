@@ -120,6 +120,22 @@ impl Paths {
         self.data.join("crashes")
     }
 
+    /// Models that came from Blender into projects without a file yet.
+    pub fn received_dir(&self) -> PathBuf {
+        self.data.join("received")
+    }
+
+    /// Where Blender finds this program while the link is on. The same for
+    /// every copy, as Blender does not know where a portable one lies; it
+    /// goes away with the link.
+    pub fn link_file() -> Option<PathBuf> {
+        if let Some(own) = std::env::var_os("PELTIT_LINK") {
+            return Some(own.into());
+        }
+        let dirs = directories::BaseDirs::new()?;
+        Some(dirs.data_local_dir().join("PeltIt").join("link.json"))
+    }
+
     /// Problem reports the user saved.
     pub fn reports_dir(&self) -> PathBuf {
         self.data.join("reports")
@@ -175,6 +191,9 @@ pub struct Settings {
     pub updates: UpdateSettings,
     /// Where `sbsrender` of Adobe is, if the user has shown it.
     pub substance: Option<PathBuf>,
+    /// Where PixelIt is, if the user has shown it.
+    pub pixelit: Option<PathBuf>,
+    pub link: Link,
     pub agents: Agents,
     pub chat: Chat,
     pub comfy: Comfy,
@@ -183,6 +202,24 @@ pub struct Settings {
     pub models: Option<PathBuf>,
     /// External MCP servers whose tools the assistant may use.
     pub servers: Vec<Server>,
+}
+
+/// The live link with Blender.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Link {
+    pub on: bool,
+    /// Bake again when a model has changed, if there were maps.
+    pub rebake: bool,
+}
+
+impl Default for Link {
+    fn default() -> Self {
+        Self {
+            on: false,
+            rebake: true,
+        }
+    }
 }
 
 /// What the assistant and programs that come by MCP may do. All of it is
@@ -285,6 +322,8 @@ impl Default for Settings {
             updates: UpdateSettings::default(),
             crash_seen: None,
             substance: None,
+            pixelit: None,
+            link: Link::default(),
             agents: Agents::default(),
             chat: Chat::default(),
             comfy: Comfy::default(),

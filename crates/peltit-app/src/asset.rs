@@ -135,6 +135,10 @@ pub struct Job {
 }
 
 impl Job {
+    pub fn number(&self) -> u64 {
+        self.number
+    }
+
     pub fn cancel(&self) {
         self.cancelled.store(true, Ordering::Relaxed);
     }
@@ -215,6 +219,10 @@ pub enum Ask {
     ModelsFolder,
     /// Where `sbsrender` of Adobe is.
     SubstanceTool,
+    /// Where PixelIt is.
+    PixelItTool,
+    /// Where to write the add-on for Blender.
+    AddonAs,
     /// Where to write the material that is picked in the library.
     MaterialAs,
     /// A normal map for the tool, one to lay on it, and where to write it.
@@ -270,6 +278,13 @@ pub struct Asset {
     pub paint: crate::paint::Painting,
     pub export: Export,
     pub ask: Option<Ask>,
+    /// Another one for each project that is opened.
+    pub era: u64,
+    pub link: crate::link::State,
+    /// Asks for the dialog of the link with Blender.
+    pub to_link: bool,
+    /// Asks for a map in PixelIt.
+    pub touch: Option<crate::touch_up::Wish>,
     pub news: (Sender<News>, Receiver<News>),
 }
 
@@ -294,6 +309,10 @@ impl Default for Asset {
             paint: Default::default(),
             export: Export::default(),
             ask: None,
+            era: 0,
+            link: Default::default(),
+            to_link: false,
+            touch: None,
             news: channel(),
         }
     }
@@ -369,6 +388,7 @@ impl Asset {
             job.cancel();
         }
         self.jobs.clear();
+        self.era += 1;
         self.history = history;
         self.file = file;
         self.troubles = [None, None, None, None];
@@ -430,7 +450,7 @@ impl Asset {
                 j.fills == Some(slot) && j.source == source && !j.cancelled.load(Ordering::Relaxed)
             };
             if self.troubles[at].is_none() && !self.jobs.iter().any(running) {
-                self.read(ctx, source, Some(slot), true);
+                self.read(ctx, source, Some(slot), true, false);
             }
         }
         if changed {
@@ -556,13 +576,49 @@ impl Asset {
             repair: None,
             reduce: None,
         };
-        self.read(ctx, source, slot, false);
+        self.read(ctx, source, slot, false, false);
+    }
+
+    /// Opens a model of another program; the number of its job.
+    pub fn read_new(&mut self, ctx: &egui::Context, source: Source, slot: Slot) -> u64 {
+        self.forget(&source.path);
+        self.read(ctx, source, Some(slot), false, true)
+    }
+
+    fn forget(&mut self, path: &Path) {
+        self.cache
+            .retain(|m| m.source.path != path && !m.source.more.iter().any(|f| f == path));
+    }
+
+    /// Another program has written `path` anew. What was made from it is
+    /// read again in its place, with all its settings; the number of the job
+    /// for `slot`.
+    pub fn reread(&mut self, ctx: &egui::Context, path: &Path, slot: Slot) -> Option<u64> {
+        self.forget(path);
+        let mut out = None;
+        for other in Slot::ALL {
+            let source = self.history.now().source(other);
+            let of = |s: &Source| s.path == path || s.more.iter().any(|f| f == path);
+            if let Some(source) = source.filter(of) {
+                let job = self.read(ctx, source, Some(other), true, true);
+                if other == slot {
+                    out = Some(job);
+                }
+            }
+        }
+        out
     }
 
     /// Reads the Low-Poly again with other files on its map.
     pub fn share(&mut self, ctx: &egui::Context, more: Vec<PathBuf>) {
         if let Some(source) = self.history.now().source(Slot::Low) {
-            self.read(ctx, Source { more, ..source }, Some(Slot::Low), false);
+            self.read(
+                ctx,
+                Source { more, ..source },
+                Some(Slot::Low),
+                false,
+                false,
+            );
         }
     }
 
@@ -574,12 +630,20 @@ impl Asset {
                 repair: None,
                 ..source
             };
-            self.read(ctx, source, Some(self.shown), false);
+            self.read(ctx, source, Some(self.shown), false, false);
         }
     }
 
-    /// Reads a model aside. `fill`: the project has it already.
-    fn read(&mut self, ctx: &egui::Context, source: Source, slot: Option<Slot>, fill: bool) {
+    /// Reads a model aside. `fill`: the project has it already. `fresh`: the
+    /// file has changed since it was read.
+    fn read(
+        &mut self,
+        ctx: &egui::Context,
+        source: Source,
+        slot: Option<Slot>,
+        fill: bool,
+        fresh: bool,
+    ) -> u64 {
         // The same model with all its triangles saves the reading.
         let whole = Source {
             reduce: None,
@@ -587,7 +651,7 @@ impl Asset {
         };
         let here = self.models.iter().flatten().chain(&self.cache);
         let here = here
-            .filter(|_| source.reduce.is_some())
+            .filter(|_| source.reduce.is_some() && !fresh)
             .find(|m| m.source == whole)
             .map(|m| Arc::clone(&m.scene));
         let (job, cancelled) = self.job(source.clone(), slot.filter(|_| fill), false);
@@ -625,6 +689,7 @@ impl Asset {
             });
             wake.request_repaint();
         });
+        job
     }
 
     /// Makes a Low-Poly of about `triangles` from the High-Poly, or changes
@@ -639,7 +704,7 @@ impl Asset {
             reduce: Some(triangles.max(4)),
             ..from
         };
-        self.read(ctx, source, Some(Slot::Low), false);
+        self.read(ctx, source, Some(Slot::Low), false, false);
     }
 
     /// Works out a repair of the shown model and proposes it.
@@ -760,6 +825,12 @@ impl PeltItApp {
                     self.settings.comfy.home = files.into_iter().next();
                     self.describe.forget();
                 }
+                News::Picked(files, Ask::PixelItTool) => {
+                    self.pixelit_picked(files.into_iter().next());
+                }
+                News::Picked(files, Ask::AddonAs) => {
+                    files.into_iter().take(1).for_each(|f| self.save_addon(f));
+                }
                 News::Picked(files, Ask::SubstanceTool) => {
                     self.settings.substance = files.into_iter().next();
                 }
@@ -797,7 +868,9 @@ impl PeltItApp {
                 News::Read { job, slot, result } => {
                     // A job of a project that was closed is not on the list.
                     if let Some(job) = self.asset.finish(job) {
+                        let good = result.is_ok();
                         self.model_read(ctx, &job, slot, *result);
+                        self.link_read(job.number, good);
                     }
                 }
                 News::Repaired {
@@ -832,7 +905,15 @@ impl PeltItApp {
                 if let Some(slot) = job.fills {
                     self.asset.view.fit |= self.asset.models.iter().all(Option::is_none);
                     if self.asset.history.now().source(slot).as_ref() == Some(&model.source) {
-                        self.asset.models[slot as usize] = Some(model);
+                        self.asset.troubles[slot as usize] = None;
+                        let old = self.asset.models[slot as usize].replace(model);
+                        if old.is_some() {
+                            // It was of the model as it was before.
+                            self.asset.proposal.take_if(|p| p.slot == slot);
+                            if self.asset.shown == slot {
+                                self.asset.unmark();
+                            }
+                        }
                     } else {
                         self.asset.keep(model);
                     }
@@ -1064,9 +1145,19 @@ impl PeltItApp {
         }
         if matches!(
             ask,
-            Ask::MaterialAs | Ask::NormalAs | Ask::EnlargeAs | Ask::RecipeAs | Ask::BrushesAs
+            Ask::MaterialAs
+                | Ask::NormalAs
+                | Ask::EnlargeAs
+                | Ask::RecipeAs
+                | Ask::BrushesAs
+                | Ask::AddonAs
         ) {
-            let dialog = if ask == Ask::BrushesAs {
+            let dialog = if ask == Ask::AddonAs {
+                dialog
+                    .set_title(self.tr.tr("link-addon-save"))
+                    .set_file_name(crate::link::ADDON_FILE)
+                    .add_filter("Blender", &["zip"])
+            } else if ask == Ask::BrushesAs {
                 dialog
                     .set_title(self.tr.tr("shelf-export"))
                     .set_file_name(self.brushes.file_name(&self.tr))
@@ -1114,7 +1205,9 @@ impl PeltItApp {
                 | Ask::ChannelImage(_)
                 | Ask::NodeImage(_)
         );
-        let dialog = if ask == Ask::SubstanceTool {
+        let dialog = if ask == Ask::PixelItTool {
+            dialog.set_title(self.tr.tr("touch-show"))
+        } else if ask == Ask::SubstanceTool {
             dialog.set_title(self.tr.tr("substance-show"))
         } else if ask == Ask::Brushes {
             let mut all = vec![peltit_paint::KIT_EXTENSION];

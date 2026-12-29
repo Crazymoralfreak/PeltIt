@@ -14,4 +14,5 @@ pub mod run;
 pub mod ship;
 pub mod source;
 pub mod tell;
+pub mod touch;
 pub mod watch;

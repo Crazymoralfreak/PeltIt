@@ -33,8 +33,15 @@ Rules that shape the code:
 | `peltit-worker` | That process: ONNX Runtime and Open Image Denoise. The same executable started with another argument |
 | `peltit-tools` | What an agent can do in PeltIt, its limits, the loop of the assistant, the saved chats |
 | `peltit-mcp` | The Model Context Protocol: PeltIt as a server and as a client |
+| `peltit-live` | The server for Blender on this computer; its add-on is in `blender/peltit_link` |
 | `peltit-settings`, `peltit-secrets`, `peltit-redact`, `peltit-system`, `peltit-update` | Settings and folders, keyring, private names, the system, updates |
 | `probes`, `xtask` | Measurements, checks and release tools |
+
+## How other programs take part
+
+1. `peltit-live` listens on `127.0.0.1` while the user has the link on. What it says is in [docs/LINK.md](docs/LINK.md).
+2. A model from Blender becomes a file and takes the usual way of a source. An update writes the same file and reads it again: no step in the history, all settings stay.
+3. A map for PixelIt is a copy in a folder of its own. `peltit_work::touch` waits for system events of that folder and brings back whatever picture was saved there; the files of the user are never written over.
 
 ## How a model gets on the screen
 

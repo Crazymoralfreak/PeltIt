@@ -107,6 +107,7 @@ pub enum Target {
     PaintBrush,
     PaintPanel,
     Describe,
+    Link,
 }
 
 /// What finishes a step.
@@ -205,12 +206,13 @@ const fn on_asset(target: Target, done: Done) -> Step {
 }
 
 /// Goes over a model of its own, see `sample`.
-const IMPORT: [Step; 5] = [
+const IMPORT: [Step; 6] = [
     on_asset(Target::Shading, Done::Facing),
     on_asset(Target::Faults, Done::Marked),
     on_asset(Target::Repair, Done::Proposed),
     on_asset(Target::Apply, Done::Repaired),
     on_asset(Target::Undo, Done::Undone),
+    on_asset(Target::Link, Done::Read),
 ];
 
 /// The same: a ball without a UV.
@@ -359,6 +361,7 @@ impl Step {
             Target::PaintBrush => ("tour-stroke", "tour-stroke-text"),
             Target::PaintPanel => ("tour-layers", "tour-layers-text"),
             Target::Describe => ("tour-describe", "tour-describe-text"),
+            Target::Link => ("tour-link", "tour-link-text"),
         }
     }
 }

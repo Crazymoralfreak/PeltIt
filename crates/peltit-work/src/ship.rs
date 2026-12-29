@@ -67,6 +67,7 @@ fn set_of(goods: &Goods, level: usize, scene: &Arc<Scene>) -> Option<Ready> {
         low: goods.number,
         bake: bake.map(|b| (b.stamp, level)),
         size: goods.size,
+        files: 0,
     });
     let channels = if order.is_some() {
         let used = |c: &Channel| match c {

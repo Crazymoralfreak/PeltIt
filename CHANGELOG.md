@@ -65,3 +65,5 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), ver
 - Texture by description: ComfyUI draws the model from all sides, and the pictures become a layer of their own that the brush can correct. A single place can be drawn from a chosen angle, and where the pictures disagree can be shown.
 - PeltIt finds ComfyUI on the computer, starts and stops it, and on Windows can download it with its models. The size, licence and free space are shown first. An address on another computer works only with your permission.
 - The download folder can be chosen, also one shared with ComfyUI or PixelIt: files that are there are neither downloaded again nor deleted.
+- A live link with Blender 4.2 and newer: an add-on sends models and materials, and changes arrive while you edit. The UV, settings and materials stay, and the maps are baked again.
+- Maps open in PixelIt and come back to the model once they are saved there.

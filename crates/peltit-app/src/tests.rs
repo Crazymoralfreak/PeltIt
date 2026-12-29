@@ -14,6 +14,7 @@ use super::*;
 mod assistant;
 mod describing;
 mod export;
+mod linking;
 mod materials;
 mod networks;
 mod painting;
@@ -379,7 +380,7 @@ fn the_import_tour_leaves_the_project_alone() {
         let mine = w.state().asset.history.now().clone();
         w.state_mut().start_tour(tour::Course::Import);
         w.run();
-        for step in 0..5 {
+        for step in 0..6 {
             assert_eq!(w.state().tour.as_ref().unwrap().step, step);
             let target = w.state().tour.as_ref().unwrap().target().unwrap();
             let rect = tour::last_place(&w.ctx, target).unwrap();
@@ -407,6 +408,14 @@ fn the_import_tour_leaves_the_project_alone() {
                     wait(&mut w);
                 }
                 3 => w.get_by_label(names[3]).click(),
+                5 => {
+                    let finish = if language == "en" {
+                        "Finish"
+                    } else {
+                        "Завершить"
+                    };
+                    w.get_by_label(finish).click();
+                }
                 _ => {
                     let name = if language == "en" {
                         "Undo ("

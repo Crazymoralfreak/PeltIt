@@ -88,6 +88,7 @@ icons! {
     WARN false "M12 4l9 16H3zM12 10v4M12 17v.1";
     TRASH false "M4 7h16M9 7V4.500h6V7M7 7l1 13h8l1-13";
     BRANCH false "M12 3l8 9-8 9-8-9z";
+    LINK false "M10 14a4 4 0 0 0 6 .5l3-3a4 4 0 0 0-5.600-5.600l-1.500 1.500M14 10a4 4 0 0 0-6-.5l-3 3a4 4 0 0 0 5.600 5.600l1.500-1.500";
     LOOP false "M5 11a7 7 0 0 1 12-4l2 2M19 4v5h-5M19 13a7 7 0 0 1-12 4l-2-2M5 20v-5h5";
     DOWNLOAD false "M12 3v12M7 11l5 5 5-5M5 21h14";
     DOTS false "M6 12h.1M12 12h.1M18 12h.1";
