@@ -205,8 +205,11 @@ fn deleting_and_downloading_need_their_own_leave() {
     p.allow(|a| a.delete = true);
     p.call("delete_recipe", json!({ "name": "Mine" })).unwrap();
     assert!(p.call("delete_recipe", json!({ "name": "Mine" })).is_err());
+    // Not every computer has every network.
+    let mut networks = peltit_ai::catalog::ITEMS.iter();
+    let offered = networks.find(|i| i.is_offered());
     let e = p
-        .call("install_network", json!({ "id": "oidn" }))
+        .call("install_network", json!({ "id": offered.unwrap().id }))
         .unwrap_err();
     assert_eq!(e.code, "download");
     let status = p.call("status", json!({})).unwrap();

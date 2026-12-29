@@ -31,7 +31,15 @@ debug = false
 opt-level = 2
 [profile.dev.package.peltit-graph]
 opt-level = 2
+[profile.dev.package.peltit-material]
+opt-level = 2
 [profile.dev.package.peltit-paint]
+opt-level = 2
+[profile.dev.package.peltit-render]
+opt-level = 2
+[profile.dev.package.rayon]
+opt-level = 2
+[profile.dev.package.rayon-core]
 opt-level = 2
 [profile.dev.package.peltit-texture]
 opt-level = 2
